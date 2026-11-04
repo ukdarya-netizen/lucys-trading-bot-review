@@ -44,8 +44,8 @@ The user reported: «Я удалила старый проект».
 trading-bot project.
 
 **How to apply:** Use the preserved source snapshots; do not assume deleted
-environment values were included. Confirm separately whether the Nihilist source
-service still exists rather than assuming it was the deleted project.
+environment values were included. The user separately confirmed that the Nihilist
+source project still exists; do not confuse it with the deleted trading-bot project.
 
 Cross-project reading was available before this conversation moved into a project, but that callback is unavailable in the destination project. A connection made in the conversation does not guarantee continued source access after transition.
 
