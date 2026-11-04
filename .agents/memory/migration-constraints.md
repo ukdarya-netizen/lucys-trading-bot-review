@@ -19,6 +19,15 @@ gain owner access or imply that original subscriber records have been transferre
 Production identity migration, role mapping, database changes and API/trading
 activation still require their own approval.
 
+The user warns that starting the API in development with BingX keys present may
+start trading. Collecting credentials is not permission to start the dev API or tests.
+
+**Why:** The user explicitly identified development startup as a trading risk
+when preparing this project's secrets.
+
+**How to apply:** Leave the trading API stopped when collecting or updating
+credentials. Do not use dev startup or test execution as a credential check.
+
 Cross-project reading was available before this conversation moved into a project, but that callback is unavailable in the destination project. A connection made in the conversation does not guarantee continued source access after transition.
 
 **Why:** The source project's current commit could be read before transition, but it could not be retrieved from the connected GitHub repository afterward.
