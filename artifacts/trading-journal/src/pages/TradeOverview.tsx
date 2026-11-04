@@ -29,7 +29,7 @@ function Hero({ enabled, env }: { enabled: boolean; env: string | undefined }) {
         <p className="lucy-hero-kicker">BingX · {env === "real" ? "реальный счёт" : "демо VST"}</p>
         <h2 className="lucy-hero-title">Lucy&apos;s<br />Trading Bot</h2>
         <p className="lucy-hero-text">Сделки по сигналам CAB и Нигилиста: вход, стоп и выход — автоматически, по выбранной стратегии.</p>
-        {enabled && <span className="lucy-online"><i />Online</span>}
+        {enabled && <span className="lucy-online"><i />Приём сигналов</span>}
       </div>
     </section>
   );
@@ -59,7 +59,7 @@ export default function TradeOverview() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
-      <Hero enabled={d.enabled && (d.ownerAccount?.tradingEnabled ?? d.accounts.some((account) => account.id === "owner-vst"))} env={a?.env} />
+      <Hero enabled={d.enabled && Boolean(d.ownerAccount?.tradingEnabled && d.ownerAccount.balanceStatus === "available")} env={a?.env} />
       <OwnerAccountNotice d={d} />
       {!d.enabled && <p className="border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">Торговый бот выключен: в Secrets нет EXECUTOR_V2=1.</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">

@@ -12,6 +12,7 @@ import { BtcCard, defaultBtc } from "@/components/BtcCard";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
 import { SizeInput, marginOf, num } from "@/components/form-bits";
+import { TradingControl } from "@/components/TradingControl";
 
 const LEVERAGE = 10;
 
@@ -38,11 +39,12 @@ export function MainAccountToggles() {
   const choose = (t: Source) => { setTab(t); try { localStorage.setItem("cabinet-tab", t); } catch { /* private mode */ } };
   const d = ex.data;
   // Never an empty page: while loading or on an error, say so (owner 2026-11-04).
-  if (!d) return <LoadingOrError q={ex} />;
+  if (!d) return <div className="space-y-4"><TradingControl target="owner" /><LoadingOrError q={ex} /></div>;
   const account = ownerAccountOf(d);
   const refetch = () => void ex.refetch();
   return (
     <div className="space-y-4" data-testid="main-account-toggles">
+      <TradingControl target="owner" />
       <OwnerAccountNotice d={d} />
       <section className="space-y-1 border border-primary/40 bg-card p-5">
         <h2 className="text-base font-bold">Основной счёт{account ? ` · ${account.env === "real" ? "реальный" : "демо VST"}` : ""}</h2>
@@ -83,7 +85,7 @@ function BotTrading({ source, d, onSaved }: { source: Source; d: Status; onSaved
       <label className="flex items-center justify-between gap-3 text-sm">
         <span>
           Открывать сделки по сигналам {NAME[source]}
-          <span className={`block text-xs ${settings.enabled ? "text-success" : "text-destructive"}`}>{settings.enabled ? "включено" : "выключено"}</span>
+          <span className="block text-xs text-muted-foreground">{settings.enabled ? "Источник разрешён; общий запуск — переключателем торговли счёта" : "Источник запрещён"}</span>
         </span>
         <Switch checked={settings.enabled} disabled={t.pending} aria-label={`Открывать сделки по сигналам ${NAME[source]}`}
           onCheckedChange={(v) => t.save({ path: `/journal/executor/source-settings/${source}`, body: { ...settings, enabled: v } })} />
@@ -160,9 +162,10 @@ export function SubscriberAccessToggles() {
   const ex = useExecutor();
   const t = useToggle(() => void ex.refetch());
   const d = ex.data;
-  if (!d) return null;
+  if (!d) return <TradingControl target="subscribers" />;
   return (
     <section className="space-y-3 border border-border bg-card p-5" data-testid="subscriber-access">
+      <TradingControl target="subscribers" />
       <h2 className="text-base font-bold">Какие боты доступны подписчикам</h2>
       <p className="text-xs text-muted-foreground">Выключенный бот подписчик не сможет выбрать в своём кабинете.</p>
       <div className="grid gap-3 sm:grid-cols-2">

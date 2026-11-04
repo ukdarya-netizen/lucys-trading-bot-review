@@ -7,6 +7,7 @@ import { api } from "@/lib/subscriber-api";
 import type { BtcSettings } from "@/components/BtcCard";
 import { InboxLine, type InboxInfo, type SourceSettingsValue } from "@/components/SourceSettings";
 import { Link } from "wouter";
+import type { ExecutorTradingControlState } from "@workspace/api-client-react";
 
 export type Trade = {
   id: number; accountId: string; source: string; sourceName: string; sourceSignalId: string; symbol: string; side: "long" | "short";
@@ -20,6 +21,7 @@ export type Trade = {
 export type NhSettings = { source: string; enabled: boolean; allocationMode: "percent" | "amount"; allocationValue: number; strategy: string; subscribers: boolean };
 export type Status = {
   enabled: boolean; asOf: string;
+  tradingControls?: ExecutorTradingControlState[];
   inbox: Record<"cab" | "nihilist", InboxInfo>;
   telegram: { pending: number; oldestPendingAt: string | null; failed24h: number; lastError: string | null; lastErrorAt: string | null; lastSentAt: string | null } | null;
   cab: { settings: SourceSettingsValue };
@@ -49,8 +51,11 @@ export function OwnerAccountNotice({ d }: { d: Status }) {
   }
   return (
     <div role="status" data-testid="owner-account-status" className="space-y-1 border border-border bg-card p-3 text-sm">
-      <p>{account.balanceStatus === "available" ? "Счёт BingX VST доступен для просмотра." : "Ключи BingX сохранены; подключение не подтверждено."}</p>
-      {!account.tradingEnabled && <p className="text-amber-300">Торговля основного счёта выключена. Отображение счёта и баланса не включает торговлю.</p>}
+      <p>{account.balanceStatus === "available" ? "BingX VST: баланс доступен." : "Ключи BingX сохранены; подключение не подтверждено."}</p>
+      <p className={account.tradingEnabled && account.balanceStatus === "available" ? "text-success" : "text-amber-300"}>
+        {account.tradingEnabled ? "Приём новых сигналов разрешён." : "Новые входы основного счёта остановлены или заблокированы."}
+        {" "}<Link href="/journal/my-bot" className="underline">Управление — в «Мой кабинет»</Link>.
+      </p>
       {account.balanceError && <p className="text-destructive">{account.balanceError}</p>}
     </div>
   );

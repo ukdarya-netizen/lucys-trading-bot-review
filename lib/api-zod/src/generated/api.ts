@@ -9,6 +9,45 @@ import * as zod from 'zod';
 
 
 /**
+ * @summary Owner-only effective VST trading controls
+ */
+export const GetExecutorTradingControlsResponseItem = zod.object({
+  "target": zod.enum(['owner', 'subscribers']),
+  "env": zod.enum(['vst']),
+  "enabled": zod.boolean(),
+  "effective": zod.boolean(),
+  "canManage": zod.boolean(),
+  "canEnable": zod.boolean(),
+  "blockedReason": zod.string().nullable(),
+  "activeAccounts": zod.int(),
+  "startedAt": zod.string().nullable()
+})
+export const GetExecutorTradingControlsResponse = zod.array(GetExecutorTradingControlsResponseItem)
+
+
+/**
+ * @summary Owner enables or pauses new VST entries without restarting the service
+ */
+export const UpdateExecutorTradingControlBody = zod.object({
+  "target": zod.enum(['owner', 'subscribers']),
+  "enabled": zod.boolean()
+})
+
+export const UpdateExecutorTradingControlResponseItem = zod.object({
+  "target": zod.enum(['owner', 'subscribers']),
+  "env": zod.enum(['vst']),
+  "enabled": zod.boolean(),
+  "effective": zod.boolean(),
+  "canManage": zod.boolean(),
+  "canEnable": zod.boolean(),
+  "blockedReason": zod.string().nullable(),
+  "activeAccounts": zod.int(),
+  "startedAt": zod.string().nullable()
+})
+export const UpdateExecutorTradingControlResponse = zod.array(UpdateExecutorTradingControlResponseItem)
+
+
+/**
  * Requires the existing X-Trading-Token. Receipt is not proof of closure. REAL is excluded.
  * @summary Cancel old queued entries and close own PAPER and VST positions
  */

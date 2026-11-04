@@ -46,7 +46,20 @@ the deployed executor had no accounts.
 
 **How to apply:** Distinguish source permissions from effective executor/account
 readiness in status messages. Keep development execution disabled; separately
-confirm the account and environment before enabling production trading.
+identify the account and environment in the UI before its explicit activation.
+
+The user corrected the workflow: «Я не должна включать все через тебя! Я должна
+включать и выключать все в интерфейсе!»
+
+**Why:** Normal trading controls must not require asking Agent or editing Secrets.
+
+**How to apply:** Owner actions in the authenticated published cabinet govern
+enabling and pausing VST entries. Their saved choices take precedence over the
+migration-era account flags; those flags are only initial defaults. Do not
+activate trading on the user's behalf while implementing the controls.
+Pausing new entries must leave existing positions protected and managed.
+Development must remain unable to enable trading, even when it shares settings
+with production.
 
 Do not declare migration configuration complete after collecting credentials
 alone; check required service URLs and the target deployment configuration too.
