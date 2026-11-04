@@ -2,17 +2,16 @@
 // bot (as the subscriber cabinet): open trades on/off, trade size, how trades are led, Bitcoin.
 // «CAB и Нигилист» only shows the strategies' results. Which bots subscribers may choose — on «Подписчики».
 import { useEffect, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiFailure } from "@/lib/subscriber-api";
-import { LoadingOrError, OwnerAccountNotice, ownerAccountOf, useExecutor, type Status } from "@/components/executor-ui";
+import { LoadingOrError, useExecutor, type Status } from "@/components/executor-ui";
 import { InboxLine } from "@/components/SourceSettings";
 import { BtcCard, defaultBtc } from "@/components/BtcCard";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
 import { SizeInput, marginOf, num } from "@/components/form-bits";
-import { TradingControl } from "@/components/TradingControl";
 
 const LEVERAGE = 10;
 
@@ -39,13 +38,11 @@ export function MainAccountToggles() {
   const choose = (t: Source) => { setTab(t); try { localStorage.setItem("cabinet-tab", t); } catch { /* private mode */ } };
   const d = ex.data;
   // Never an empty page: while loading or on an error, say so (owner 2026-11-04).
-  if (!d) return <div className="space-y-4"><TradingControl target="owner" /><LoadingOrError q={ex} /></div>;
-  const account = ownerAccountOf(d);
+  if (!d) return <LoadingOrError q={ex} />;
+  const account = d.accounts[0];
   const refetch = () => void ex.refetch();
   return (
     <div className="space-y-4" data-testid="main-account-toggles">
-      <TradingControl target="owner" />
-      <OwnerAccountNotice d={d} />
       <section className="space-y-1 border border-primary/40 bg-card p-5">
         <h2 className="text-base font-bold">Основной счёт{account ? ` · ${account.env === "real" ? "реальный" : "демо VST"}` : ""}</h2>
         <p className="text-xs text-muted-foreground">
@@ -54,6 +51,7 @@ export function MainAccountToggles() {
           Изменения действуют для новых сделок; открытые бот доводит до закрытия по своей стратегии.
         </p>
       </section>
+      <OwnerAccountCard onSaved={refetch} />
       <div role="tablist" className="flex gap-1 border-b border-border">
         {SOURCES.map((s) => (
           <button key={s} role="tab" type="button" aria-selected={tab === s} onClick={() => choose(s)}
@@ -75,6 +73,90 @@ export function MainAccountToggles() {
   );
 }
 
+type OwnerMode = "paper" | "vst" | "real";
+type OwnerAccount = {
+  mode: OwnerMode; keyLast4: string | null; verifiedAt: string | null; error: string | null;
+  secretsKey: boolean; secretsOff: boolean; keysStorable: boolean; openTrades: number;
+};
+const MODE_TEXT: Record<OwnerMode, string> = { paper: "PAPER", vst: "VST", real: "REAL" };
+const MODE_HINT: Record<OwnerMode, string> = {
+  paper: "Бумажная торговля: виртуальные 10 000, настоящие цены BingX, на биржу ничего не уходит. Ключ не нужен.",
+  vst: "Демо-счёт BingX (VST): настоящая биржа, виртуальные деньги.",
+  real: "Реальный счёт BingX: настоящие деньги (USDT).",
+};
+
+/** Which account the bot trades — PAPER, VST or REAL — and the BingX API key for it (owner 2026-11-04). */
+function OwnerAccountCard({ onSaved }: { onSaved: () => void }) {
+  const q = useQuery({ queryKey: ["owner-account"], queryFn: () => api<OwnerAccount>("/journal/executor/owner-account") });
+  const [mode, setMode] = useState<OwnerMode | null>(null);
+  const [key, setKey] = useState("");
+  const [secret, setSecret] = useState("");
+  const [confirmReal, setConfirmReal] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
+  const save = useMutation({
+    mutationFn: () => api<OwnerAccount & { equity: number | null }>("/journal/executor/owner-account", {
+      method: "POST", body: { mode: mode ?? q.data?.mode, ...(key || secret ? { apiKey: key, apiSecret: secret } : {}), confirmReal },
+    }),
+    onSuccess: (r) => {
+      setKey(""); setSecret(""); setMode(null); setConfirmReal(false);
+      setMsg({ text: `Сохранено: ${MODE_TEXT[r.mode]}${r.equity !== null ? ` · баланс ${num(r.equity)}` : ""}. Бот подхватит в течение 20 с.`, bad: false });
+      void q.refetch(); onSaved();
+    },
+    onError: (e) => setMsg({ text: e instanceof ApiFailure ? e.message : "Не удалось сохранить", bad: true }),
+  });
+  if (!q.data) return <p className={`text-sm ${q.error ? "text-destructive" : "text-muted-foreground"}`}>{q.error ? `Счёт не загрузился: ${(q.error as Error).message}` : "Загрузка счёта…"}</p>;
+  const d = q.data;
+  const m = mode ?? d.mode;
+  const needsKey = m !== "paper";
+  const keyNow = m === d.mode && d.keyLast4 ? `ключ ••••${d.keyLast4}${d.verifiedAt ? ", проверен" : ""}`
+    : m === "vst" && d.secretsKey && !d.keyLast4 ? (d.secretsOff ? "ключ из Secrets выключен (EXECUTOR_OWNER_VST=0) — вставьте ключ здесь" : "ключ из Secrets (BINGX_API_KEY)") : null;
+  const canSave = !save.isPending && (m !== d.mode || Boolean(key && secret)) && (m !== "real" || confirmReal);
+  return (
+    <section className="space-y-3 border border-border bg-card p-4" data-testid="owner-account">
+      <h2 className="font-bold">Счёт для торговли</h2>
+      {(() => {
+        const noAccount = d.mode !== "paper" && !d.keyLast4 && (d.mode === "real" || !d.secretsKey || d.secretsOff);
+        return noAccount
+          ? <p className="text-sm text-destructive">Сейчас счёта нет — бот принимает сигналы, но не торгует. Выберите PAPER или вставьте ключ BingX.</p>
+          : <p className="text-sm">Сейчас: <b>{MODE_TEXT[d.mode]}</b>{d.mode !== "paper" && d.keyLast4 ? ` · ключ ••••${d.keyLast4}` : d.mode === "vst" ? " · ключ из Secrets" : ""}</p>;
+      })()}
+      <div className="inline-grid grid-cols-3 border border-border">
+        {(["paper", "vst", "real"] as const).map((x) => (
+          <button key={x} type="button" aria-pressed={m === x} onClick={() => { setMode(x); setMsg(null); }}
+            className={`min-h-10 px-5 text-xs font-bold ${m === x ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{MODE_TEXT[x]}</button>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">{MODE_HINT[m]}</p>
+      {needsKey && (
+        <div className="space-y-2">
+          {keyNow && <p className="text-xs">Сейчас: {keyNow}. Чтобы заменить — вставьте новый.</p>}
+          <input type="text" autoComplete="off" spellCheck={false} placeholder="API Key BingX" value={key} onChange={(e) => { setKey(e.target.value.trim()); setMsg(null); }}
+            className="min-h-10 w-full border border-border bg-background px-3 text-sm" aria-label="API Key BingX" />
+          <input type="password" autoComplete="off" placeholder="Secret Key BingX" value={secret} onChange={(e) => { setSecret(e.target.value.trim()); setMsg(null); }}
+            className="min-h-10 w-full border border-border bg-background px-3 text-sm" aria-label="Secret Key BingX" />
+          <p className="text-xs text-muted-foreground">Права ключа: только «чтение» и «торговля фьючерсами». Ключ с выводом или переводом средств не примется. Хранится зашифрованным.</p>
+          {!d.keysStorable && <p className="text-xs text-destructive">В Secrets нет SUBSCRIBER_KEYS_SECRET — без него ключ не сохранить.</p>}
+        </div>
+      )}
+      {m === "real" && (
+        <label className="flex items-start gap-2 text-sm text-amber-200">
+          <input type="checkbox" checked={confirmReal} onChange={(e) => setConfirmReal(e.target.checked)} className="mt-1" />
+          <span>Понимаю: бот будет открывать сделки на реальные деньги.</span>
+        </label>
+      )}
+      {d.openTrades > 0 && m !== d.mode && <p className="text-xs text-amber-200">Открытых сделок на текущем счёте: {d.openTrades}. Сменить счёт можно после их закрытия.</p>}
+      {d.error && !msg && <p className="text-xs text-destructive">Последняя ошибка: {d.error}</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" disabled={!canSave} onClick={() => save.mutate()}
+          className="min-h-10 border border-primary bg-primary px-5 text-xs font-bold uppercase text-primary-foreground disabled:opacity-40">
+          {save.isPending ? "Проверяю…" : key && secret ? "Проверить и сохранить" : "Сохранить"}
+        </button>
+        {msg && <span className={`text-sm ${msg.bad ? "text-destructive" : "text-success"}`}>{msg.text}</span>}
+      </div>
+    </section>
+  );
+}
+
 /** One bot: its signals, open trades on/off (saves at once), trade size. */
 function BotTrading({ source, d, onSaved }: { source: Source; d: Status; onSaved: () => void }) {
   const t = useToggle(onSaved);
@@ -85,7 +167,7 @@ function BotTrading({ source, d, onSaved }: { source: Source; d: Status; onSaved
       <label className="flex items-center justify-between gap-3 text-sm">
         <span>
           Открывать сделки по сигналам {NAME[source]}
-          <span className="block text-xs text-muted-foreground">{settings.enabled ? "Источник разрешён; общий запуск — переключателем торговли счёта" : "Источник запрещён"}</span>
+          <span className={`block text-xs ${settings.enabled ? "text-success" : "text-destructive"}`}>{settings.enabled ? "включено" : "выключено"}</span>
         </span>
         <Switch checked={settings.enabled} disabled={t.pending} aria-label={`Открывать сделки по сигналам ${NAME[source]}`}
           onCheckedChange={(v) => t.save({ path: `/journal/executor/source-settings/${source}`, body: { ...settings, enabled: v } })} />
@@ -127,8 +209,8 @@ function SizeEditor({ source, d, onSaved }: { source: Source; d: Status; onSaved
   const [value, setValue] = useState(saved.allocationValue);
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   useEffect(() => { setMode(saved.allocationMode); setValue(saved.allocationValue); }, [saved.allocationMode, saved.allocationValue]);
-  const equity = ownerAccountOf(d)?.balance?.equity ?? null;
-  const asset = ownerAccountOf(d)?.env === "real" ? "USDT" : "VST";
+  const equity = d.accounts[0]?.balance?.equity ?? null;
+  const asset = d.accounts[0]?.env === "real" ? "USDT" : "VST";
   const margin = marginOf(mode, value, equity);
   const dirty = mode !== saved.allocationMode || value !== saved.allocationValue;
   const save = useMutation({
@@ -162,10 +244,9 @@ export function SubscriberAccessToggles() {
   const ex = useExecutor();
   const t = useToggle(() => void ex.refetch());
   const d = ex.data;
-  if (!d) return <TradingControl target="subscribers" />;
+  if (!d) return null;
   return (
     <section className="space-y-3 border border-border bg-card p-5" data-testid="subscriber-access">
-      <TradingControl target="subscribers" />
       <h2 className="text-base font-bold">Какие боты доступны подписчикам</h2>
       <p className="text-xs text-muted-foreground">Выключенный бот подписчик не сможет выбрать в своём кабинете.</p>
       <div className="grid gap-3 sm:grid-cols-2">

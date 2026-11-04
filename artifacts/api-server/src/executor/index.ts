@@ -8,9 +8,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pool } from "@workspace/db";
 import { createBingX } from "./bingx";
 import { loadAccounts } from "./accounts";
-import { ownerAccountDisplay } from "./owner-account-display";
-import { accountEntryAllowed, CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingControl, type ControlTarget } from "./trading-controls";
-import type { ExecutorTradingControlState } from "@workspace/api-zod";
+import { createPaperFetch } from "./paper";
+
+/** One simulated exchange for the PAPER account (its state lives in ex_paper_state). */
+let paperFetch: ReturnType<typeof createPaperFetch> | null = null;
 import { REASON_TEXT, createExecutor, type Executor } from "./engine";
 import { closeReasonText } from "./texts";
 import { createIntakeHandler } from "./intake";
@@ -101,8 +102,9 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
   await ensureExecutorTables();
   executor = createExecutor({
     loadAccounts,
-    entryAllowed: accountEntryAllowed,
-    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret }),
+    bingx: (a) => (a.paper
+      ? createBingX({ env: "vst", key: a.key, secret: a.secret, host: "https://paper.local", fetchImpl: (paperFetch ??= createPaperFetch()) })
+      : createBingX({ env: a.env, key: a.key, secret: a.secret })),
     send: telegramSender,
     log,
   });
@@ -144,44 +146,6 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
 }
 
 const SOURCE_NAME: Record<string, string> = { cab: "CAB", nihilist: "Нигилист" };
-export async function getExecutorTradingControls(): Promise<ExecutorTradingControlState[]> {
-  return Promise.all(CONTROL_TARGETS.map(async (target) => {
-    const setting = await getTradingControl(target);
-    const canManage = productionTrading();
-    const blockedReason = !canManage ? "В dev торговля заблокирована. Управление доступно на опубликованном сайте."
-      : !executorEnabled() ? "Торговый сервис отключён конфигурацией сервера."
-      : !executor ? "Торговый сервис не запущен."
-      : target === "owner" && !(process.env.BINGX_API_KEY?.trim() && process.env.BINGX_API_SECRET?.trim())
-        ? "Не сохранена полная пара ключей BingX основного счёта."
-      : target === "subscribers" && (process.env.SUBSCRIBER_KEYS_SECRET?.length ?? 0) < 32
-        ? "Не настроен ключ шифрования счетов подписчиков."
-      : null;
-    const activeAccounts = executor ? [...executor.runtimes.values()].filter(({ acct }) =>
-      (target === "owner" ? acct.subscriberId === null : acct.subscriberId !== null)
-      && acct.entriesEnabled !== false).length : 0;
-    return {
-      target, env: "vst" as const, enabled: setting.enabled,
-      effective: setting.enabled && blockedReason === null && activeAccounts > 0,
-      canManage, canEnable: blockedReason === null, blockedReason, activeAccounts,
-      startedAt: setting.startedAt ? new Date(setting.startedAt).toISOString() : null,
-    };
-  }));
-}
-
-export async function updateExecutorTradingControl(target: ControlTarget, enabled: boolean) {
-  if (!productionTrading()) {
-    return { ok: false as const, message: "Торговлю нельзя переключать из dev. Откройте опубликованный сайт." };
-  }
-  if (enabled) {
-    const state = (await getExecutorTradingControls()).find((control) => control.target === target)!;
-    if (!state.canEnable) return { ok: false as const, message: state.blockedReason! };
-  }
-  await saveTradingControl(target, enabled);
-  // Reloading does not place orders. Fresh DB entry checks also enforce pauses if refresh fails.
-  await executor?.refreshAccounts().catch(() => undefined);
-  return { ok: true as const, controls: await getExecutorTradingControls() };
-}
-
 const STATUS_TEXT: Record<string, string> = {
   opening: "открывается", open: "открыта", closing: "закрывается", closed: "закрыта",
   skipped: "не открыта", failed: "не открыта (ошибка)", unknown: "сверяется с биржей",
@@ -250,11 +214,6 @@ export async function executorStatus(): Promise<unknown> {
     pool.query(`SELECT source, reason, count(*)::int AS n FROM ex_trades WHERE status IN ('skipped','failed') GROUP BY 1, 2 ORDER BY 3 DESC`),
   ]);
   const lv = await live(openQ.rows);
-  const tradingControls = await getExecutorTradingControls();
-  const ownerAccount = await ownerAccountDisplay(
-    lv.balances.get("owner-vst") ?? null,
-    tradingControls.find((control) => control.target === "owner")!.effective,
-  );
   const open = openQ.rows.map((t) => {
     const v = tradeView(t);
     const price = lv.prices.get(t.symbol) ?? null;
@@ -274,8 +233,6 @@ export async function executorStatus(): Promise<unknown> {
     cab: { settings: await getSourceSettings("cab") },
     nihilist: { settings: await getSourceSettings("nihilist"), strategies: nihilistStrategies().map(({ id, label }) => ({ id, label })) },
     btc: { settings: await getBtcSettings("owner"), maxLeverage: BTC_MAX_LEVERAGE },
-    ownerAccount,
-    tradingControls,
     accounts: executor ? [...executor.runtimes.values()].map((r) => ({
       id: r.acct.id, label: r.acct.label, env: r.acct.env, strategy: r.acct.strategy.name, takePct: r.acct.strategy.takePct,
       balance: lv.balances.get(r.acct.id) ?? null,
@@ -355,10 +312,6 @@ export async function executorHealth(): Promise<unknown> {
   const enabled = executorEnabled();
   if (!enabled) problems.push({ level: "red", text: "Торговый бот выключен: в Secrets нет EXECUTOR_V2=1" });
   else if (!executor) problems.push({ level: "red", text: "Торговый бот не запустился — смотрите логи сервера" });
-  const tradingControls = await getExecutorTradingControls();
-  const ownerControl = tradingControls.find((control) => control.target === "owner")!;
-  if (!ownerControl.enabled) problems.push({ level: "yellow", text: "Новые входы основного счёта выключены. Управление — в «Мой кабинет»." });
-  else if (!ownerControl.effective) problems.push({ level: "red", text: ownerControl.blockedReason ?? "Основной счёт разрешён, но торговый счёт не загружен." });
 
   // Reconcile: every 20 s; over 2 minutes without a pass is a stop.
   if (enabled && executor) {

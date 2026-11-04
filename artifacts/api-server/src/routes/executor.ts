@@ -1,33 +1,11 @@
 import { Router, type IRouter } from "express";
 import { requireJournalOwner, requireJournalSession } from "../middlewares/journalAccess";
-import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, getExecutorTradingControls, updateExecutorTradingControl, saveNihilistSettings, saveSourceSettingsFrom } from "../executor";
+import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, saveNihilistSettings, saveSourceSettingsFrom } from "../executor";
 import { saveBtcSettings } from "../executor/store";
-import { GetExecutorTradingControlsResponse, UpdateExecutorTradingControlBody, UpdateExecutorTradingControlResponse } from "@workspace/api-zod";
+import { listSignals, ownerAccountInfo, saveOwnerAccount } from "../executor/owner-account";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
 const router: IRouter = Router();
-router.get("/journal/executor/trading-controls", requireJournalSession, requireJournalOwner, async (_req, res): Promise<void> => {
-  res.setHeader("Cache-Control", "no-store");
-  res.json(GetExecutorTradingControlsResponse.parse(await getExecutorTradingControls()));
-});
-router.post("/journal/executor/trading-controls", requireJournalSession, requireJournalOwner, async (req, res): Promise<void> => {
-  res.setHeader("Cache-Control", "no-store");
-  const input = UpdateExecutorTradingControlBody.safeParse(req.body);
-  if (!input.success) {
-    res.status(400).json({ error: { code: "invalid_control", message: "Неверный переключатель торговли." } });
-    return;
-  }
-  try {
-    const result = await updateExecutorTradingControl(input.data.target, input.data.enabled);
-    if (!result.ok) {
-      res.status(409).json({ error: { code: "trading_blocked", message: result.message } });
-      return;
-    }
-    res.json(UpdateExecutorTradingControlResponse.parse(result.controls));
-  } catch {
-    res.status(503).json({ error: { code: "control_unconfirmed", message: "Не удалось подтвердить состояние торговли. Обновите данные перед повторным переключением." } });
-  }
-});
 router.get("/journal/executor", requireJournalSession, requireJournalOwner, async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(await executorStatus());
@@ -57,6 +35,22 @@ router.post("/journal/executor/source-settings/:source", requireJournalSession, 
   const out = await saveSourceSettingsFrom(source, req.body);
   if (!out.ok) { res.status(400).json({ error: { code: out.code, message: "Неверные настройки" } }); return; }
   res.json(out.settings);
+});
+// The owner's main account: PAPER / VST / REAL and its BingX key (owner 2026-11-04).
+router.get("/journal/executor/owner-account", requireJournalSession, requireJournalOwner, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(await ownerAccountInfo());
+});
+router.post("/journal/executor/owner-account", requireJournalSession, requireJournalOwner, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const out = await saveOwnerAccount(req.body);
+  if (!out.ok) { res.status(out.status).json({ error: { code: "owner_account", message: out.message } }); return; }
+  res.json({ ...out.info, equity: out.equity });
+});
+// Every received signal and what each account did with it (owner 2026-11-04).
+router.get("/journal/executor/signals", requireJournalSession, requireJournalOwner, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ signals: await listSignals(Number(req.query.days ?? 3)) });
 });
 router.post("/journal/executor/btc-settings", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
