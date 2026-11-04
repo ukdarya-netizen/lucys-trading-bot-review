@@ -38,6 +38,15 @@ the configuration list was complete.
 Distinguish saved configuration from the configuration of the currently serving
 deployment, without starting development trading processes.
 
+The user reported: «Я удалила старый проект».
+
+**Why:** Settings can no longer be assumed available for copying from the old
+trading-bot project.
+
+**How to apply:** Use the preserved source snapshots; do not assume deleted
+environment values were included. Confirm separately whether the Nihilist source
+service still exists rather than assuming it was the deleted project.
+
 Cross-project reading was available before this conversation moved into a project, but that callback is unavailable in the destination project. A connection made in the conversation does not guarantee continued source access after transition.
 
 **Why:** The source project's current commit could be read before transition, but it could not be retrieved from the connected GitHub repository afterward.
