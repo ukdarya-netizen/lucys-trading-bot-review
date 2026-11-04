@@ -28,6 +28,16 @@ when preparing this project's secrets.
 **How to apply:** Leave the trading API stopped when collecting or updating
 credentials. Do not use dev startup or test execution as a credential check.
 
+Do not declare migration configuration complete after collecting credentials
+alone; check required service URLs and the target deployment configuration too.
+
+**Why:** The user encountered a missing Nihilist connection URL after being told
+the configuration list was complete.
+
+**How to apply:** Audit non-secret connection settings alongside credentials.
+Distinguish saved configuration from the configuration of the currently serving
+deployment, without starting development trading processes.
+
 Cross-project reading was available before this conversation moved into a project, but that callback is unavailable in the destination project. A connection made in the conversation does not guarantee continued source access after transition.
 
 **Why:** The source project's current commit could be read before transition, but it could not be retrieved from the connected GitHub repository afterward.
