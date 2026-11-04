@@ -28,6 +28,26 @@ when preparing this project's secrets.
 **How to apply:** Leave the trading API stopped when collecting or updating
 credentials. Do not use dev startup or test execution as a credential check.
 
+The owner approved showing the configured BingX account and its balance while
+trading remains disabled.
+
+**Why:** A missing account in the dashboard must not require activating the
+trading executor just to display it.
+
+**How to apply:** Keep account visibility separate from trading eligibility.
+Read-only display must not register a trading runtime, send orders, or change
+execution flags. Do not treat saved keys as a verified exchange connection.
+
+An enabled source preference is not proof that trading is running. The user
+expects actual trading, not only a monitoring dashboard.
+
+**Why:** The user reported that all indicators said trading was enabled while
+the deployed executor had no accounts.
+
+**How to apply:** Distinguish source permissions from effective executor/account
+readiness in status messages. Keep development execution disabled; separately
+confirm the account and environment before enabling production trading.
+
 Do not declare migration configuration complete after collecting credentials
 alone; check required service URLs and the target deployment configuration too.
 

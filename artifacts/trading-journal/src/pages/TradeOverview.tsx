@@ -4,7 +4,7 @@ import { Crosshair, Percent, ShieldAlert, TrendingUp, Wallet } from "lucide-reac
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { formatUsdt, toneClass } from "@/lib/performance";
 import {
-  LoadingOrError, SourceSwitch, SourcesStatus, TotalsTable, bySource, useExecutor, useSourceFilter,
+  LoadingOrError, OwnerAccountNotice, ownerAccountOf, SourceSwitch, SourcesStatus, TotalsTable, bySource, useExecutor, useSourceFilter,
 } from "@/components/executor-ui";
 
 function Kpi({ label, value, hint, tone, icon }: { label: string; value: string; hint?: string; tone?: string; icon?: ReactNode }) {
@@ -53,13 +53,14 @@ export default function TradeOverview() {
   const n = totals.reduce((s, t) => s + t.closed, 0);
   const wins = totals.reduce((s, t) => s + t.wins, 0);
   const liq = totals.reduce((s, t) => s + t.liquidations, 0);
-  const a = d.accounts[0];
+  const a = ownerAccountOf(d);
   const asset = a?.env === "real" ? "USDT" : "VST";
   const name = filter === "all" ? "оба бота" : filter === "cab" ? "CAB" : "Нигилист";
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
-      <Hero enabled={d.enabled} env={a?.env} />
+      <Hero enabled={d.enabled && (d.ownerAccount?.tradingEnabled ?? d.accounts.some((account) => account.id === "owner-vst"))} env={a?.env} />
+      <OwnerAccountNotice d={d} />
       {!d.enabled && <p className="border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">Торговый бот выключен: в Secrets нет EXECUTOR_V2=1.</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SourceSwitch value={filter} onChange={setFilter} />

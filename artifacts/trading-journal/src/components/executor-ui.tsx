@@ -26,12 +26,35 @@ export type Status = {
   nihilist: { settings: NhSettings; strategies: Array<{ id: string; label: string }> };
   btc: { settings: BtcSettings[]; maxLeverage: number };
   accounts: Array<{ id: string; label: string; env: string; strategy: string; takePct: number | null; balance: { equity: number; available: number } | null }>;
+  ownerAccount?: {
+    id: string; label: string; env: string; tradingEnabled: boolean;
+    balance: { equity: number; available: number } | null;
+    balanceStatus: "available" | "unavailable"; balanceError: string | null; checkedAt: string;
+  } | null;
   sync: Record<string, { at: string | null; ok: boolean | null; error: string | null }>;
   open: Trade[]; closed: Trade[]; skipped: Trade[];
   totals: Array<{ accountId: string; source: string; sourceName: string; side: "long" | "short"; closed: number; wins: number; losses: number; liquidations: number; pnl: number }>;
   skippedTotals: Array<{ source: string; sourceName: string; reason: string; reasonText: string; n: number }>;
 };
 type Events = { trade: Trade; events: Array<{ id: number; kind: string; detail: Record<string, unknown>; at: string }> };
+
+export const ownerAccountOf = (d: Status) =>
+  d.ownerAccount ?? d.accounts.find((account) => account.id === "owner-vst") ?? null;
+
+export function OwnerAccountNotice({ d }: { d: Status }) {
+  const account = d.ownerAccount;
+  if (account === undefined) return null;
+  if (account === null) {
+    return <p role="status" className="border border-border bg-card p-3 text-sm text-muted-foreground">Основной счёт BingX не настроен: нужны BINGX_API_KEY и BINGX_API_SECRET.</p>;
+  }
+  return (
+    <div role="status" data-testid="owner-account-status" className="space-y-1 border border-border bg-card p-3 text-sm">
+      <p>{account.balanceStatus === "available" ? "Счёт BingX VST доступен для просмотра." : "Ключи BingX сохранены; подключение не подтверждено."}</p>
+      {!account.tradingEnabled && <p className="text-amber-300">Торговля основного счёта выключена. Отображение счёта и баланса не включает торговлю.</p>}
+      {account.balanceError && <p className="text-destructive">{account.balanceError}</p>}
+    </div>
+  );
+}
 
 export const dt = (v: string | null) =>
   v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";

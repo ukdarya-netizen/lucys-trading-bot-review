@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiFailure } from "@/lib/subscriber-api";
-import { LoadingOrError, useExecutor, type Status } from "@/components/executor-ui";
+import { LoadingOrError, OwnerAccountNotice, ownerAccountOf, useExecutor, type Status } from "@/components/executor-ui";
 import { InboxLine } from "@/components/SourceSettings";
 import { BtcCard, defaultBtc } from "@/components/BtcCard";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
@@ -39,10 +39,11 @@ export function MainAccountToggles() {
   const d = ex.data;
   // Never an empty page: while loading or on an error, say so (owner 2026-11-04).
   if (!d) return <LoadingOrError q={ex} />;
-  const account = d.accounts[0];
+  const account = ownerAccountOf(d);
   const refetch = () => void ex.refetch();
   return (
     <div className="space-y-4" data-testid="main-account-toggles">
+      <OwnerAccountNotice d={d} />
       <section className="space-y-1 border border-primary/40 bg-card p-5">
         <h2 className="text-base font-bold">Основной счёт{account ? ` · ${account.env === "real" ? "реальный" : "демо VST"}` : ""}</h2>
         <p className="text-xs text-muted-foreground">
@@ -124,8 +125,8 @@ function SizeEditor({ source, d, onSaved }: { source: Source; d: Status; onSaved
   const [value, setValue] = useState(saved.allocationValue);
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   useEffect(() => { setMode(saved.allocationMode); setValue(saved.allocationValue); }, [saved.allocationMode, saved.allocationValue]);
-  const equity = d.accounts[0]?.balance?.equity ?? null;
-  const asset = d.accounts[0]?.env === "real" ? "USDT" : "VST";
+  const equity = ownerAccountOf(d)?.balance?.equity ?? null;
+  const asset = ownerAccountOf(d)?.env === "real" ? "USDT" : "VST";
   const margin = marginOf(mode, value, equity);
   const dirty = mode !== saved.allocationMode || value !== saved.allocationValue;
   const save = useMutation({

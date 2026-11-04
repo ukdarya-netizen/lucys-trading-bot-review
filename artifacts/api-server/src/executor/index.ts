@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pool } from "@workspace/db";
 import { createBingX } from "./bingx";
 import { loadAccounts } from "./accounts";
+import { ownerAccountDisplay } from "./owner-account-display";
 import { REASON_TEXT, createExecutor, type Executor } from "./engine";
 import { closeReasonText } from "./texts";
 import { createIntakeHandler } from "./intake";
@@ -208,6 +209,11 @@ export async function executorStatus(): Promise<unknown> {
     pool.query(`SELECT source, reason, count(*)::int AS n FROM ex_trades WHERE status IN ('skipped','failed') GROUP BY 1, 2 ORDER BY 3 DESC`),
   ]);
   const lv = await live(openQ.rows);
+  const ownerRuntime = executor?.runtimes.get("owner-vst");
+  const ownerAccount = await ownerAccountDisplay(
+    lv.balances.get("owner-vst") ?? null,
+    Boolean(ownerRuntime && executorEnabled() && process.env.EXECUTOR_OWNER_VST !== "0"),
+  );
   const open = openQ.rows.map((t) => {
     const v = tradeView(t);
     const price = lv.prices.get(t.symbol) ?? null;
@@ -227,6 +233,7 @@ export async function executorStatus(): Promise<unknown> {
     cab: { settings: await getSourceSettings("cab") },
     nihilist: { settings: await getSourceSettings("nihilist"), strategies: nihilistStrategies().map(({ id, label }) => ({ id, label })) },
     btc: { settings: await getBtcSettings("owner"), maxLeverage: BTC_MAX_LEVERAGE },
+    ownerAccount,
     accounts: executor ? [...executor.runtimes.values()].map((r) => ({
       id: r.acct.id, label: r.acct.label, env: r.acct.env, strategy: r.acct.strategy.name, takePct: r.acct.strategy.takePct,
       balance: lv.balances.get(r.acct.id) ?? null,

@@ -8,7 +8,7 @@ import { Link } from "wouter";
 import { Loader2, Play } from "lucide-react";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
-import { LoadingOrError, useExecutor, type Status } from "@/components/executor-ui";
+import { LoadingOrError, ownerAccountOf, useExecutor, type Status } from "@/components/executor-ui";
 import { num } from "@/components/form-bits";
 import { api, ApiFailure } from "@/lib/subscriber-api";
 
@@ -45,8 +45,8 @@ export default function StrategiesPage() {
 }
 
 function money(d: Status) {
-  const equity = d.accounts[0]?.balance?.equity ?? null;
-  const asset = d.accounts[0]?.env === "real" ? "USDT" : "VST";
+  const equity = ownerAccountOf(d)?.balance?.equity ?? null;
+  const asset = ownerAccountOf(d)?.env === "real" ? "USDT" : "VST";
   return { equity, asset };
 }
 const sizeText = (mode: "percent" | "amount", value: number, asset: string) => (mode === "percent" ? `${value}% от баланса` : `${value} ${asset}`);
