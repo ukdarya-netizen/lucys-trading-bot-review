@@ -53,3 +53,14 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+/generated-artifacts/
+
+# Private/runtime files are not part of the application source snapshot.
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+/.conversation/
+/attached_assets/
+/handoff/

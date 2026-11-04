@@ -14,3 +14,14 @@ Cross-project reading was available before this conversation moved into a projec
 **Why:** The source project's current commit could be read before transition, but it could not be retrieved from the connected GitHub repository afterward.
 
 **How to apply:** Confirm the source-transfer mechanism before moving a migration conversation. If source access is lost, ask for the actual source archive rather than importing a different version.
+
+GitHub's connector proxy rejects provider redirects, so GitHub archive endpoints
+can fail even when repository and blob reads work. A public repository's
+commit-pinned codeload archive is an alternative; verify every downloaded blob
+against the authenticated tree and the supplied checksum manifest before import.
+
+**Why:** The archive API returned a redirect rejection, while commit-pinned public
+codeload succeeded. Per-file connector downloads also hit rate limits.
+
+**How to apply:** Prefer a verified bulk archive when it is publicly accessible;
+do not retrieve or expose credentials to work around connector redirects.

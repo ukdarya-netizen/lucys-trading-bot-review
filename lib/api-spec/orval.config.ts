@@ -47,6 +47,10 @@ export default defineConfig({
         transformer: titleTransformer,
       },
     },
+    // Keep constrained array-item objects as named components in openapi.yaml.
+    // Orval inlines the Zod shape but emits the minimum constant before the
+    // parent response schema for referenced items; anonymous nested shapes can
+    // leave the constant after its first use (TS2448 / runtime TDZ).
     output: {
       workspace: apiZodSrc,
       client: "zod",
@@ -57,10 +61,8 @@ export default defineConfig({
       prettier: true,
       override: {
         zod: {
-          // Orval resolves `auto` from lib/api-spec/package.json, which has no
-          // zod dependency, so orval >= 8.23 falls back to Zod 4 syntax while
-          // the catalog installs zod 3. Pin to match the catalog.
-          version: 3,
+          // Explicitly match the workspace catalog's Zod major version.
+          version: 4,
           coerce: {
             query: ['boolean', 'number', 'string'],
             param: ['boolean', 'number', 'string'],
