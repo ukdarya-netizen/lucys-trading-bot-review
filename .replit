@@ -26,6 +26,7 @@ EXECUTOR_OWNER_VST = "0"
 EXECUTOR_SUBSCRIBERS = "0"
 EXECUTOR_V2 = "1"
 SUBSCRIBER_BOT_IN_DEV = "0"
+NIHILIST_POSITION_SYNC_URL = "https://crypto-nihillyst.replit.app/api/trading/position-sync"
 
 [nix]
 channel = "stable-25_05"
