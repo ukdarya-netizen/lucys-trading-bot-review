@@ -9,6 +9,16 @@ This project imports the user's existing Lucy's Trading Bot, not a replacement a
 
 **How to apply:** Use verified application source, never silently substitute a GitHub revision. Only isolated installation, builds, and executor unit tests are in scope initially. Do not copy production data, exchange or Telegram credentials, connect incoming signals, change authentication, run schema pushes or post-merge scripts, or activate trading without separate approval. Any eventual isolated runtime requires a separate empty test database and EXECUTOR_V2=1, EXECUTOR_OWNER_VST=0, EXECUTOR_SUBSCRIBERS=0, SUBSCRIBER_BOT_IN_DEV=0. EXECUTOR_V2=0 is not a safe pause.
 
+The user approved a separate Clerk identity system only for testing, not migration
+or replacement of existing accounts. Test registrations must not automatically
+gain owner access or imply that original subscriber records have been transferred.
+
+**Why:** The user selected «Да, только для тестирования» when offered a separate test login.
+
+**How to apply:** Keep test identities separate from the original deployment.
+Production identity migration, role mapping, database changes and API/trading
+activation still require their own approval.
+
 Cross-project reading was available before this conversation moved into a project, but that callback is unavailable in the destination project. A connection made in the conversation does not guarantee continued source access after transition.
 
 **Why:** The source project's current commit could be read before transition, but it could not be retrieved from the connected GitHub repository afterward.
