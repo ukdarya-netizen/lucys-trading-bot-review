@@ -35,3 +35,15 @@ codeload succeeded. Per-file connector downloads also hit rate limits.
 
 **How to apply:** Prefer a verified bulk archive when it is publicly accessible;
 do not retrieve or expose credentials to work around connector redirects.
+
+For a non-applying schema preview, prefer Drizzle's CLI with `--strict --verbose`,
+closed stdin, and a read-only PostgreSQL session. Inspect the SQL and final output,
+not just the exit code.
+
+**Why:** The installed Drizzle programmatic preview lost introspection query
+parameters; the CLI printed a complete plan, then reported missing TTY while
+returning exit status zero. Newly created foreign keys are emitted as separate
+ALTER ADD statements, so even an additive plan may fail a CREATE-only condition.
+
+**How to apply:** Never call the preview's apply operation. Respect a CREATE-only
+gate literally, and do not treat successful CLI exit status as proof of application.
