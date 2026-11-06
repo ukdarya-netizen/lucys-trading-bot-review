@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SubscriberAccessToggles } from "@/components/SourceToggles";
 import { Check, Pause, Play, ShieldOff, X } from "lucide-react";
 import { formatUsdt, toneClass } from "@/lib/performance";
+import { BOT_BRAND_NAMES } from "@/components/BotBrand";
 import { api, ApiFailure, positionSettingsText, runtimeText, type Subscription } from "@/lib/subscriber-api";
 
 type SrcStat = { closed: number; pnl: number };
@@ -58,11 +59,11 @@ export default function JournalSubscribers() {
             <div><p className="text-[10px] uppercase text-muted-foreground">Торговля</p><p className="flex items-center gap-1">{row.tradingEnabled ? <><Play className="h-3 w-3 text-success" />вкл</> : <><Pause className="h-3 w-3" />выкл</>}</p>
               <p className={`text-[11px] font-bold ${row.tradingAccount === "real" ? "text-destructive" : "text-muted-foreground"}`}>{row.tradingAccount === "real" ? "РЕАЛЬНЫЙ счёт" : "демо VST"}</p></div>
             <div><p className="text-[10px] uppercase text-muted-foreground">Торгует по</p>
-              <p className="flex flex-wrap gap-1">{(row.tradeSources ?? ["cab"]).map((s) => <span key={s} className="border border-primary/40 px-1.5 text-[11px] font-bold text-primary">{s === "cab" ? "CAB" : "Нигилист"}</span>)}</p>
+              <p className="flex flex-wrap gap-1">{(row.tradeSources ?? ["cab"]).map((s) => <span key={s} className="border border-primary/40 px-1.5 text-[11px] font-bold text-primary">{s === "cab" ? BOT_BRAND_NAMES.cab : BOT_BRAND_NAMES.nihilist}</span>)}</p>
               <p className="text-[11px] text-muted-foreground">{row.stats.openPositions} откр.</p></div>
             <div><p className="text-[10px] uppercase text-muted-foreground">Результат</p>
               {(["cab", "nihilist"] as const).map((s) => (
-                <p key={s} className="text-[11px]">{s === "cab" ? "CAB" : "Нигилист"}: {row.stats.bySource[s].closed} сд. · <b className={`tabular ${toneClass(row.stats.bySource[s].closed ? row.stats.bySource[s].pnl : null)}`}>{row.stats.bySource[s].closed ? formatUsdt(row.stats.bySource[s].pnl) : "—"}</b></p>
+                <p key={s} className="text-[11px]">{s === "cab" ? BOT_BRAND_NAMES.cab : BOT_BRAND_NAMES.nihilist}: {row.stats.bySource[s].closed} сд. · <b className={`tabular ${toneClass(row.stats.bySource[s].closed ? row.stats.bySource[s].pnl : null)}`}>{row.stats.bySource[s].closed ? formatUsdt(row.stats.bySource[s].pnl) : "—"}</b></p>
               ))}</div>
           </div>
         )}

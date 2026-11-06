@@ -7,6 +7,7 @@ import { api } from "@/lib/subscriber-api";
 import type { BtcSettings } from "@/components/BtcCard";
 import { InboxLine, type InboxInfo, type SourceSettingsValue } from "@/components/SourceSettings";
 import { Link } from "wouter";
+import { BotBrand, BOT_BRAND_NAMES } from "@/components/BotBrand";
 import type { ExecutorTradingControlState } from "@workspace/api-client-react";
 
 export type Trade = {
@@ -101,9 +102,11 @@ export function useSourceFilter(): [SourceFilter, (v: SourceFilter) => void] {
 export function SourceSwitch({ value, onChange }: { value: SourceFilter; onChange: (v: SourceFilter) => void }) {
   return (
     <div role="tablist" aria-label="Источник сигналов" className="inline-grid grid-cols-3 border border-border bg-card">
-      {([["all", "Оба бота"], ["cab", "CAB"], ["nihilist", "Нигилист"]] as const).map(([id, label]) => (
-        <button key={id} role="tab" type="button" aria-selected={value === id} onClick={() => onChange(id)}
-          className={`min-h-11 px-4 text-sm font-bold ${value === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>{label}</button>
+      {(["all", "cab", "nihilist"] as const).map((id) => (
+        <button key={id} role="tab" type="button" aria-label={id === "all" ? "Оба бота" : BOT_BRAND_NAMES[id]} aria-selected={value === id} onClick={() => onChange(id)}
+          className={`flex min-h-12 min-w-0 items-center justify-center px-1.5 text-xs font-bold sm:px-3 ${value === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
+          {id === "all" ? "Оба бота" : <BotBrand source={id} size="xs" />}
+        </button>
       ))}
     </div>
   );
@@ -138,11 +141,11 @@ export function SourcesStatus({ d }: { d: Status }) {
     <TelegramWarning d={d} />
     <div className="grid gap-3 sm:grid-cols-2">
       {(["cab", "nihilist"] as const).map((src) => {
-        const name = src === "cab" ? "CAB" : "Нигилист";
+        const name = BOT_BRAND_NAMES[src];
         const on = d[src].settings.enabled;
         return (
           <Link key={src} href="/journal/my-bot" className="block border border-border bg-card p-3 hover:border-primary/50">
-            <p className="text-sm font-bold">{name}</p>
+            <p className="text-sm font-bold"><BotBrand source={src} size="sm" /></p>
             <p className="mt-1 text-xs">Сигналы: <InboxLine name={name} info={d.inbox?.[src]} /></p>
             <p className="text-xs">Сделки: <span className={on ? "text-success" : "text-destructive"}>{on ? "открываются" : "не открываются (выключено)"}</span></p>
           </Link>
@@ -204,7 +207,7 @@ export function TradeTable({ rows, kind, empty }: { rows: Trade[]; kind: "open" 
                   <td className="px-2 py-2">{expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</td>
                   <td className="px-2"><b>{t.symbol.replace(/USDT$/, "")}</b> <span className={`text-xs font-bold ${sideCls(t.side)}`}>{sideText(t.side)}</span></td>
                   <td className="px-2 text-xs">{t.sourceName}{t.pattern ? <span className="block text-muted-foreground">{t.pattern}</span> : null}
-                    {t.mgmtLabel ? <span className="block max-w-[220px] text-muted-foreground" title={t.mgmtLabel}>{t.mgmt === "source" ? "ведёт Нигилист" : t.mgmtLabel}</span> : null}</td>
+                    {t.mgmtLabel ? <span className="block max-w-[220px] text-muted-foreground" title={t.mgmtLabel}>{t.mgmt === "source" ? `ведёт ${BOT_BRAND_NAMES.nihilist}` : t.mgmtLabel}</span> : null}</td>
                   {kind === "open" && <>
                     <td className="px-2 text-xs tabular">{dt(t.openedAt ?? t.receivedAt)}</td>
                     <td className="px-2 text-xs tabular">{duration(t.openedAt, null)}</td>

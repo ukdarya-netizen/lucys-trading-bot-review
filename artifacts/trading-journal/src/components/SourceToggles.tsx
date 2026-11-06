@@ -12,11 +12,12 @@ import { BtcCard, defaultBtc } from "@/components/BtcCard";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
 import { SizeInput, marginOf, num } from "@/components/form-bits";
+import { BotBrand, BOT_BRAND_NAMES, type BotSource } from "@/components/BotBrand";
 
 const LEVERAGE = 10;
 
-type Source = "cab" | "nihilist";
-const NAME: Record<Source, string> = { cab: "CAB", nihilist: "Нигилист" };
+type Source = BotSource;
+const NAME = BOT_BRAND_NAMES;
 const SOURCES: Source[] = ["cab", "nihilist"];
 
 function useToggle(onDone: () => void) {
@@ -47,28 +48,28 @@ export function MainAccountToggles() {
         <h2 className="text-base font-bold">Основной счёт{account ? ` · ${account.env === "real" ? "реальный" : "демо VST"}` : ""}</h2>
         <p className="text-xs text-muted-foreground">
           Все настройки счёта — здесь, отдельно для каждого бота. Сравнить результаты стратегий — на странице{" "}
-          <Link href="/journal/bots" onClick={() => { try { localStorage.setItem("strategies-tab", tab); } catch { /* private mode */ } }} className="text-primary underline">«CAB и Нигилист»</Link>.
+          <Link href="/journal/bots" onClick={() => { try { localStorage.setItem("strategies-tab", tab); } catch { /* private mode */ } }} className="text-primary underline">на странице результатов стратегий</Link>.
           Изменения действуют для новых сделок; открытые бот доводит до закрытия по своей стратегии.
         </p>
       </section>
       <OwnerAccountCard onSaved={refetch} />
       <div role="tablist" className="flex gap-1 border-b border-border">
         {SOURCES.map((s) => (
-          <button key={s} role="tab" type="button" aria-selected={tab === s} onClick={() => choose(s)}
-            className={`-mb-px min-h-11 border border-b-0 px-5 text-sm font-bold ${tab === s ? "border-border bg-card" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-            {NAME[s]}
+          <button key={s} role="tab" type="button" aria-label={NAME[s]} aria-selected={tab === s} onClick={() => choose(s)}
+            className={`-mb-px flex min-h-14 min-w-0 flex-1 items-center justify-center border border-b-0 px-2 sm:px-5 ${tab === s ? "border-border bg-card" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+            <BotBrand source={s} size="sm" />
           </button>
         ))}
       </div>
       <BotTrading key={`t-${tab}`} source={tab} d={d} onSaved={refetch} />
       {tab === "cab" ? <OwnerStrategyCard /> : <NihilistStrategyChoice d={d} onSaved={refetch} />}
-      <BtcCard key={`b-${tab}`} title={`Биткоин (BTC) в сделках ${tab === "cab" ? "CAB" : "Нигилиста"}`}
+      <BtcCard key={`b-${tab}`} title={`Биткоин (BTC) · ${NAME[tab]}`}
         saved={d.btc.settings.find((b) => b.source === tab) ?? defaultBtc(tab)} maxLeverage={d.btc.maxLeverage}
         savePath="/journal/executor/btc-settings" onSaved={refetch}
         otherMargin={marginOf(d[tab].settings.allocationMode, d[tab].settings.allocationValue, account?.balance?.equity ?? null)}
         otherText={sizeText(d[tab].settings.allocationMode, d[tab].settings.allocationValue, account?.env === "real" ? "USDT" : "VST")}
         equity={account?.balance?.equity ?? null} asset={account?.env === "real" ? "USDT" : "VST"}
-        note={tab === "cab" ? "Ведение BTC — по правилам CAB для BTC при любой стратегии." : "Ведение BTC — по выбранной стратегии Нигилиста."} />
+        note={tab === "cab" ? `Ведение BTC — по правилам ${NAME.cab} при любой стратегии.` : `Ведение BTC — по выбранной стратегии ${NAME.nihilist}.`} />
     </div>
   );
 }
@@ -189,7 +190,7 @@ function NihilistStrategyChoice({ d, onSaved }: { d: Status; onSaved: () => void
   const current = d.nihilist.settings.strategy;
   const strategies = d.nihilist.strategies;
   return (
-    <StrategySection title="Как вести сделки Нигилиста" current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
+    <StrategySection title={`Как вести сделки ${NAME.nihilist}`} current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
       <div className="grid gap-3 sm:grid-cols-2">
         {strategies.map((st, i) => (
           <StrategyCard key={st.id} index={i + 1} label={st.label} description={NIHILIST_DESCRIPTIONS[st.id]}
@@ -197,7 +198,7 @@ function NihilistStrategyChoice({ d, onSaved }: { d: Status; onSaved: () => void
             onClick={() => { if (current !== st.id) pick.mutate(st.id); }} />
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">Если Нигилист закрывает сделку по сроку, бот закрывает её при любой стратегии.</p>
+      <p className="text-xs text-muted-foreground">Если {NAME.nihilist} закрывает сделку по сроку, бот закрывает её при любой стратегии.</p>
     </StrategySection>
   );
 }

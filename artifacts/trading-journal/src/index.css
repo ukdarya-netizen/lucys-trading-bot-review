@@ -442,3 +442,50 @@
   background: radial-gradient(circle, hsl(var(--glow) / .16), transparent 70%);
   box-shadow: 0 0 14px hsl(var(--glow) / .25);
 }
+
+/* Source identities: Exo 2 for Crypto Alts Bullet; Space Mono for Nihilyst. */
+.bot-brand {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: .55rem;
+  vertical-align: middle;
+}
+.bot-brand-avatar {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.bot-brand--xs .bot-brand-avatar { width: 1.5rem; height: 1.5rem; }
+.bot-brand--md .bot-brand-avatar { width: 2.5rem; height: 2.5rem; }
+.bot-brand--cab .bot-brand-avatar {
+  border: 1px solid rgb(43 196 255 / .8);
+  box-shadow: 0 0 12px rgb(43 196 255 / .4);
+}
+.bot-brand--nihilist .bot-brand-avatar {
+  border: 1px solid rgb(229 44 57 / .85);
+  box-shadow: 0 0 12px rgb(229 44 57 / .4);
+}
+.bot-brand-name {
+  min-width: 0;
+  line-height: 1.15;
+}
+.bot-brand--cab .bot-brand-name {
+  color: #a9eaff;
+  font-family: "Exo 2", var(--app-font-sans);
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  text-shadow: 0 0 12px rgb(39 176 255 / .35);
+}
+.bot-brand--nihilist .bot-brand-name {
+  color: #ffb5ba;
+  font-family: "Space Mono", var(--app-font-mono);
+  font-weight: 700;
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  text-shadow: 0 0 10px rgb(255 36 49 / .35);
+}

@@ -1,3 +1,5 @@
+import { BOT_BRAND_NAMES } from "@/components/BotBrand";
+
 import { useEffect, useState, type ReactNode } from "react";
 import { StrategyCard } from "@/components/StrategyCard";
 
@@ -9,10 +11,10 @@ export type StrategyChoices = {
 export type StrategyValue = { strategy: string | null; patternExit: string | null; patterns: string[] };
 
 export const STRATEGY_DESCRIPTIONS: Record<string, string> = {
-  follow_cab: "Бот делает всё, как CAB: стоп, перенос стопа в безубыток, трейлинг и закрытие — по правилам CAB для каждого паттерна. Своих правил у бота нет.",
-  take5: "Вся позиция закрывается, когда цена прошла +5% от входа. Стоп и закрытие до этого — как в CAB.",
-  take8: "Вся позиция закрывается, когда цена прошла +8% от входа. Стоп и закрытие до этого — как в CAB.",
-  take10: "Вся позиция закрывается, когда цена прошла +10% от входа. Стоп и закрытие до этого — как в CAB.",
+  follow_cab: `Бот делает всё, как ${BOT_BRAND_NAMES.cab}: стоп, перенос стопа в безубыток, трейлинг и закрытие — по правилам ${BOT_BRAND_NAMES.cab} для каждого паттерна. Своих правил у бота нет.`,
+  take5: `Вся позиция закрывается, когда цена прошла +5% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
+  take8: `Вся позиция закрывается, когда цена прошла +8% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
+  take10: `Вся позиция закрывается, когда цена прошла +10% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
   patterns: "Торгуются только выбранные паттерны (1, 2 или 3 из 4), выход — на выбор.",
 };
 

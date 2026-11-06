@@ -17,11 +17,11 @@ import { MainAccountToggles } from "@/components/SourceToggles";
 // Owner 2026-11-03: the trading bot has two signal sources (CAB and Nihilist); the main pages
 // show both with one switch. The old bot's pages are gone from the site (owner: not needed).
 const NAV_ITEMS = [
-  { group: "Торговля", href: "/journal/overview", label: "Обзор", short: "Обзор", sub: "результат CAB и Нигилиста", icon: LayoutDashboard },
+  { group: "Торговля", href: "/journal/overview", label: "Обзор", short: "Обзор", sub: "результат Crypto Alts Bullet и Nihilyst Crypto Trading", icon: LayoutDashboard },
   { group: "Торговля", href: "/journal/signals", label: "Сигналы", short: "Сигналы", sub: "что пришло и что сделал бот", icon: Activity },
   { group: "Торговля", href: "/journal/positions", label: "Позиции", short: "Позиции", sub: "открытые сейчас", icon: Crosshair },
   { group: "Торговля", href: "/journal/trades", label: "История", short: "История", sub: "закрытые и не открытые", icon: History },
-  { group: "Управление", href: "/journal/bots", label: "CAB и Нигилист", short: "Боты", sub: "результаты стратегий", icon: SlidersHorizontal },
+  { group: "Управление", href: "/journal/bots", label: "Crypto Alts Bullet · Nihilyst Crypto Trading", short: "Боты", sub: "результаты стратегий", icon: SlidersHorizontal },
   { group: "Управление", href: "/journal/my-bot", label: "Мой кабинет", short: "Кабинет", sub: "торговля, стратегия, BTC", icon: UserRound },
   { group: "Управление", href: "/journal/health", label: "Bot Health", short: "Health", sub: "работает ли бот, ошибки", icon: HeartPulse },
   { group: "Люди", href: "/journal/subscribers", label: "Подписчики", short: "Подписчики", sub: "заявки, сроки, боты", icon: Users },

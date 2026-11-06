@@ -1,13 +1,15 @@
+import { BOT_BRAND_NAMES } from "@/components/BotBrand";
+
 // One look for the strategies of both signal bots (owner 2026-11-03): the same section and numbered cards
 // in «Мой кабинет» (choosing) and on «CAB и Нигилист» (results only, owner 2026-11-04).
 import type { ReactNode } from "react";
 import { Target } from "lucide-react";
 
 export const NIHILIST_DESCRIPTIONS: Record<string, string> = {
-  source: "Стоп — исходный стоп Нигилиста. На +5% от входа стоп переносится на вход, с +15% стоп идёт за ценой на 10% ниже пика.",
-  take5: "Вся позиция закрывается, когда цена прошла +5% от входа. До этого стоп — исходный стоп Нигилиста.",
-  take10: "Вся позиция закрывается, когда цена прошла +10% от входа. До этого стоп — исходный стоп Нигилиста.",
-  take15: "Вся позиция закрывается, когда цена прошла +15% от входа. До этого стоп — исходный стоп Нигилиста.",
+  source: `Стоп — исходный стоп ${BOT_BRAND_NAMES.nihilist}. На +5% от входа стоп переносится на вход, с +15% стоп идёт за ценой на 10% ниже пика.`,
+  take5: `Вся позиция закрывается, когда цена прошла +5% от входа. До этого стоп — исходный стоп ${BOT_BRAND_NAMES.nihilist}.`,
+  take10: `Вся позиция закрывается, когда цена прошла +10% от входа. До этого стоп — исходный стоп ${BOT_BRAND_NAMES.nihilist}.`,
+  take15: `Вся позиция закрывается, когда цена прошла +15% от входа. До этого стоп — исходный стоп ${BOT_BRAND_NAMES.nihilist}.`,
 };
 
 export function StrategySection({ title, current, children, message }: { title: string; current: string | null; children: ReactNode; message?: { text: string; bad: boolean } | null }) {

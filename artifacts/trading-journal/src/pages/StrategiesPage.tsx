@@ -11,8 +11,9 @@ import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/componen
 import { LoadingOrError, ownerAccountOf, useExecutor, type Status } from "@/components/executor-ui";
 import { num } from "@/components/form-bits";
 import { api, ApiFailure } from "@/lib/subscriber-api";
+import { BotBrand, BOT_BRAND_NAMES, type BotSource } from "@/components/BotBrand";
 
-type Source = "cab" | "nihilist";
+type Source = BotSource;
 const LEVERAGE = 10;
 
 export default function StrategiesPage() {
@@ -23,10 +24,10 @@ export default function StrategiesPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <div role="tablist" className="flex gap-1 border-b border-border">
-        {([["cab", "CAB"], ["nihilist", "Нигилист"]] as const).map(([id, label]) => (
-          <button key={id} role="tab" type="button" aria-selected={tab === id} onClick={() => choose(id)}
-            className={`-mb-px min-h-11 border border-b-0 px-5 text-sm font-bold ${tab === id ? "border-border bg-card" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-            {label}
+        {(["cab", "nihilist"] as const).map((id) => (
+          <button key={id} role="tab" type="button" aria-label={BOT_BRAND_NAMES[id]} aria-selected={tab === id} onClick={() => choose(id)}
+            className={`-mb-px flex min-h-14 min-w-0 flex-1 items-center justify-center border border-b-0 px-2 sm:px-5 ${tab === id ? "border-border bg-card" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+            <BotBrand source={id} size="sm" />
           </button>
         ))}
       </div>
@@ -94,7 +95,7 @@ type CabReport = {
   exits: Record<string, Stats>; byPattern: Record<string, Record<string, Stats>>;
 };
 const CAB_PERIODS: Array<[number, string]> = [[30, "30 дней"], [60, "60 дней"], [90, "90 дней"], [0, "всё время"]];
-const CAB_EXITS: Array<[string, string]> = [["follow_cab", "как CAB"], ["take5", "+5%"], ["take8", "+8%"], ["take10", "+10%"]];
+const CAB_EXITS: Array<[string, string]> = [["follow_cab", `как ${BOT_BRAND_NAMES.cab}`], ["take5", "+5%"], ["take8", "+8%"], ["take10", "+10%"]];
 
 /** CAB: every strategy with its results; the chosen one is marked. */
 function CabStrategies({ d }: { d: Status }) {
@@ -115,7 +116,7 @@ function CabStrategies({ d }: { d: Status }) {
       </div>
       {r && (
         <p className="text-xs text-muted-foreground">
-          Реальные закрытые сигналы CAB четырёх паттернов (без BTC). Фикс засчитывается, если цена дошла до уровня, иначе — выход CAB.
+          Реальные закрытые сигналы {BOT_BRAND_NAMES.cab} четырёх паттернов (без BTC). Фикс засчитывается, если цена дошла до уровня, иначе — выход {BOT_BRAND_NAMES.cab}.
           Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста. «Устойчиво» — в плюсе в обеих половинах периода.
         </p>
       )}
@@ -160,7 +161,7 @@ function NihilistStrategies({ d }: { d: Status }) {
   const m = depositOf(d, d.nihilist.settings);
 
   return (
-    <StrategySection title="Как вести сделки Нигилиста" current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
+    <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.nihilist}`} current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
       <div className="flex flex-wrap items-center gap-3">
         <div className="inline-grid grid-cols-2 border border-border">
           {(["history", "live"] as const).map((n) => (
@@ -177,14 +178,14 @@ function NihilistStrategies({ d }: { d: Status }) {
         </button>
         <span className="text-xs text-muted-foreground">
           {rep.error ? (rep.error as Error).message
-            : !report ? "Расчёт идёт в Нигилисте 20–60 минут и не задерживает сигналы."
+            : !report ? `Расчёт идёт в ${BOT_BRAND_NAMES.nihilist} 20–60 минут и не задерживает сигналы.`
             : report.status === "running" ? `Идёт: ${report.progress.stage === "history" ? "бэктест" : "реальные сигналы"} ${report.progress.done} из ${report.progress.total}`
             : report.status === "failed" ? `Ошибка: ${report.error}` : `Посчитано ${d8(report.finishedAt)}`}
         </span>
       </div>
       {dataset && (
         <p className="text-xs text-muted-foreground">
-          {dataset.name === "history" ? "Бэктест: правила Нигилиста на истории всех пар BingX" : "Реальные сигналы Нигилиста"}, {d8(dataset.from)} — {d8(dataset.to)}.
+          {dataset.name === "history" ? `Бэктест: правила ${BOT_BRAND_NAMES.nihilist} на истории всех пар BingX` : `Реальные сигналы ${BOT_BRAND_NAMES.nihilist}`}, {d8(dataset.from)} — {d8(dataset.to)}.
           Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста.
           «Устойчиво» — в плюсе в обеих половинах периода.
         </p>
@@ -201,7 +202,7 @@ function NihilistStrategies({ d }: { d: Status }) {
           </StrategyCard>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">Если Нигилист закрывает сделку по сроку, бот закрывает её при любой стратегии.</p>
+      <p className="text-xs text-muted-foreground">Если {BOT_BRAND_NAMES.nihilist} закрывает сделку по сроку, бот закрывает её при любой стратегии.</p>
     </StrategySection>
   );
 }

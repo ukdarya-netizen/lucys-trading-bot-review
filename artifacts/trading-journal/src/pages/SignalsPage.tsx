@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/subscriber-api";
+import { BotBrand, BOT_BRAND_NAMES } from "@/components/BotBrand";
 import { SourceSwitch, useSourceFilter, px, sideCls, sideText } from "@/components/executor-ui";
 import { formatUsdt, toneClass } from "@/lib/performance";
 
@@ -50,7 +51,7 @@ export default function SignalsPage() {
                 {rows.map((s) => (
                   <tr key={s.sourceSignalId} className="border-t border-border align-top">
                     <td className="px-3 py-2 tabular text-muted-foreground">{when(s.receivedAt)}</td>
-                    <td className="px-3 py-2">{s.source === "cab" ? "CAB" : "Нигилист"}{s.pattern ? <span className="block text-xs text-muted-foreground">{s.pattern}</span> : null}</td>
+                    <td className="px-3 py-2"><BotBrand source={s.source === "cab" ? "cab" : "nihilist"} size="xs" />{s.pattern ? <span className="block text-xs text-muted-foreground">{s.pattern}</span> : null}</td>
                     <td className="px-3 py-2 font-bold">{s.symbol.replace(/USDT$/, "")}</td>
                     <td className={`px-3 py-2 ${sideCls(s.side)}`}>{sideText(s.side)}</td>
                     <td className="px-3 py-2 tabular">{px(s.entry)}</td>
@@ -74,7 +75,7 @@ export default function SignalsPage() {
           </div>
         )}
       </section>
-      <p className="text-xs text-muted-foreground">Каждый сигнал, который прислали CAB и Нигилист, и что с ним сделал каждый счёт. Обновляется каждые 15 с.</p>
+      <p className="text-xs text-muted-foreground">Каждый сигнал от {BOT_BRAND_NAMES.cab} и {BOT_BRAND_NAMES.nihilist}, и что с ним сделал каждый счёт. Обновляется каждые 15 с.</p>
     </div>
   );
 }

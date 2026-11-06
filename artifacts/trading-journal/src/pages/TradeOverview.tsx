@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from "react";
 import { Crosshair, Percent, ShieldAlert, TrendingUp, Wallet } from "lucide-react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { formatUsdt, toneClass } from "@/lib/performance";
+import { BOT_BRAND_NAMES } from "@/components/BotBrand";
 import {
   LoadingOrError, OwnerAccountNotice, ownerAccountOf, SourceSwitch, SourcesStatus, TotalsTable, bySource, useExecutor, useSourceFilter,
 } from "@/components/executor-ui";
@@ -28,7 +29,7 @@ function Hero({ enabled, env }: { enabled: boolean; env: string | undefined }) {
       <div className="lucy-hero-body">
         <p className="lucy-hero-kicker">BingX · {env === "real" ? "реальный счёт" : "демо VST"}</p>
         <h2 className="lucy-hero-title">Lucy&apos;s<br />Trading Bot</h2>
-        <p className="lucy-hero-text">Сделки по сигналам CAB и Нигилиста: вход, стоп и выход — автоматически, по выбранной стратегии.</p>
+        <p className="lucy-hero-text">Сделки по сигналам {BOT_BRAND_NAMES.cab} и {BOT_BRAND_NAMES.nihilist}: вход, стоп и выход — автоматически, по выбранной стратегии.</p>
         {enabled && <span className="lucy-online"><i />Приём сигналов</span>}
       </div>
     </section>
@@ -55,7 +56,7 @@ export default function TradeOverview() {
   const liq = totals.reduce((s, t) => s + t.liquidations, 0);
   const a = ownerAccountOf(d);
   const asset = a?.env === "real" ? "USDT" : "VST";
-  const name = filter === "all" ? "оба бота" : filter === "cab" ? "CAB" : "Нигилист";
+  const name = filter === "all" ? "оба бота" : BOT_BRAND_NAMES[filter];
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
