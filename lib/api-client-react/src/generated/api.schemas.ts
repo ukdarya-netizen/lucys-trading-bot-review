@@ -5,6 +5,39 @@
  * Signal intake and safety controls for the isolated trading executor.
  * OpenAPI spec version: 0.1.0
  */
+export type SubscriberSourcesInputSourcesItem = typeof SubscriberSourcesInputSourcesItem[keyof typeof SubscriberSourcesInputSourcesItem];
+
+
+export const SubscriberSourcesInputSourcesItem = {
+  cab: 'cab',
+  nihilist: 'nihilist',
+} as const;
+
+export interface SubscriberSourcesInput {
+  /**
+     * @minItems 1
+     * @maxItems 2
+     */
+  sources: SubscriberSourcesInputSourcesItem[];
+}
+
+export type SubscriberSourcesResultTradeSourcesItem = typeof SubscriberSourcesResultTradeSourcesItem[keyof typeof SubscriberSourcesResultTradeSourcesItem];
+
+
+export const SubscriberSourcesResultTradeSourcesItem = {
+  cab: 'cab',
+  nihilist: 'nihilist',
+} as const;
+
+export interface SubscriberSourcesResult {
+  id: number;
+  /**
+     * @minItems 1
+     * @maxItems 2
+     */
+  tradeSources: SubscriberSourcesResultTradeSourcesItem[];
+}
+
 export type ExecutorTradingControlInputTarget = typeof ExecutorTradingControlInputTarget[keyof typeof ExecutorTradingControlInputTarget];
 
 

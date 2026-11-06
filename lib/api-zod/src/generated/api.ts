@@ -9,6 +9,35 @@ import * as zod from 'zod';
 
 
 /**
+ * Owner-only. Updates a pending request before approval or changes an existing subscriber's bot access without changing global bot settings.
+ * @summary Set the bots available to one subscriber
+ */
+
+
+
+export const SetSubscriberSourcesParams = zod.object({
+  "id": zod.coerce.number().int().min(1)
+})
+
+export const setSubscriberSourcesBodySourcesMax = 2;
+
+
+
+export const SetSubscriberSourcesBody = zod.object({
+  "sources": zod.array(zod.enum(['cab', 'nihilist'])).min(1).max(setSubscriberSourcesBodySourcesMax)
+})
+
+export const setSubscriberSourcesResponseTradeSourcesMax = 2;
+
+
+
+export const SetSubscriberSourcesResponse = zod.object({
+  "id": zod.int(),
+  "tradeSources": zod.array(zod.enum(['cab', 'nihilist'])).min(1).max(setSubscriberSourcesResponseTradeSourcesMax)
+})
+
+
+/**
  * @summary Owner-only effective VST trading controls
  */
 export const GetExecutorTradingControlsResponseItem = zod.object({

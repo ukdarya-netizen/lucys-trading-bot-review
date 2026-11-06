@@ -61,6 +61,16 @@ Pausing new entries must leave existing positions protected and managed.
 Development must remain unable to enable trading, even when it shares settings
 with production.
 
+Global subscriber-source availability and each subscriber's personal bot access
+are separate controls. Updating one must not silently change the other.
+
+**Why:** The owner explicitly requested per-subscriber bot access in addition
+to the existing shared controls.
+
+**How to apply:** Keep global CAB/Nihilyst subscriber gates and each row's
+`trade_sources` assignment independent. Existing positions remain managed when
+an individual source permission changes.
+
 Do not declare migration configuration complete after collecting credentials
 alone; check required service URLs and the target deployment configuration too.
 

@@ -15,6 +15,42 @@ tags:
   - name: journal
     description: Private owner-only trading journal
 paths:
+  /journal/subscribers/{id}/sources:
+    post:
+      operationId: setSubscriberSources
+      tags: [journal]
+      summary: Set the bots available to one subscriber
+      description: Owner-only. Updates a pending request before approval or changes an existing subscriber's bot access without changing global bot settings.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubscriberSourcesInput"
+      responses:
+        "200":
+          description: Saved bot access
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberSourcesResult"
+        "400":
+          description: Invalid request
+        "401":
+          description: Sign-in required
+        "403":
+          description: Not the configured owner
+        "404":
+          description: Subscriber not found
+        "409":
+          description: Subscriber is not pending or approved
   /journal/executor/trading-controls:
     get:
       operationId: getExecutorTradingControls
@@ -994,6 +1030,34 @@ components:
       schema:
         type: string
   schemas:
+    SubscriberSourcesInput:
+      type: object
+      additionalProperties: false
+      required: [sources]
+      properties:
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          items:
+            type: string
+            enum: [cab, nihilist]
+    SubscriberSourcesResult:
+      type: object
+      additionalProperties: false
+      required: [id, tradeSources]
+      properties:
+        id:
+          type: integer
+        tradeSources:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          items:
+            type: string
+            enum: [cab, nihilist]
     ExecutorTradingControlInput:
       type: object
       additionalProperties: false
