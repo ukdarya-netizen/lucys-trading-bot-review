@@ -13,6 +13,7 @@ import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
 import { SizeInput, marginOf, num } from "@/components/form-bits";
 import { BotBrand, BOT_BRAND_NAMES, type BotSource } from "@/components/BotBrand";
+import { TradingControl } from "@/components/TradingControl";
 
 const LEVERAGE = 10;
 
@@ -53,6 +54,7 @@ export function MainAccountToggles() {
         </p>
       </section>
       <OwnerAccountCard onSaved={refetch} />
+      <TradingControl target="owner" />
       <div role="tablist" className="flex gap-1 border-b border-border">
         {SOURCES.map((s) => (
           <button key={s} role="tab" type="button" aria-label={NAME[s]} aria-selected={tab === s} onClick={() => choose(s)}
