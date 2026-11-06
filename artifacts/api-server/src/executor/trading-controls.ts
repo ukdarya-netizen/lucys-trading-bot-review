@@ -36,7 +36,7 @@ export async function saveTradingControl(target: ControlTarget, enabled: boolean
 
 /** Fresh DB checks fail closed, including when refreshAccounts fell back to cached runtimes. */
 export async function accountEntryAllowed(account: Account, releasedAt: number): Promise<boolean> {
-  if (!productionTrading() || account.entriesEnabled === false) return false;
+  if (!productionTrading()) return false;
   const control = await getTradingControl(account.subscriberId === null ? "owner" : "subscribers");
   if (!control.enabled || releasedAt < control.startedAt) return false;
   if (account.subscriberId !== null) {

@@ -69,7 +69,7 @@ export const REASON_TEXT: Record<string, string> = {
 
 export function createExecutor(deps: {
   loadAccounts: () => Promise<Account[]>;
-  entryAllowed?: (account: Account, releasedAt: number) => Promise<boolean>;
+  entryAllowed: (account: Account, releasedAt: number) => Promise<boolean>;
   bingx: (a: Account) => BingX;
   send: Sender;
   now?: () => number;
@@ -142,7 +142,7 @@ export function createExecutor(deps: {
   async function enter(rt: Runtime, sigIn: SignalIn): Promise<void> {
     const a = rt.acct;
     if (sigIn.releasedAt < a.startedAt) return;
-    if (a.entriesEnabled === false || (deps.entryAllowed && !await deps.entryAllowed(a, sigIn.releasedAt).catch(() => false))) return;
+    if (!await deps.entryAllowed(a, sigIn.releasedAt).catch(() => false)) return;
     // Another number of zeros on BingX (1000000MOG ↔ MOG, LUNC): BingX's symbol, prices rescaled.
     // A network error here is not «no such coin»: go on with the symbol as sent (the entry reports its own error).
     const mapped = await rt.ex.resolveSymbol(sigIn.symbol, "entry").catch(() => ({ symbol: sigIn.symbol, factor: 1 }));
@@ -219,7 +219,7 @@ export function createExecutor(deps: {
       };
       let order: Order | null = null;
       // Recheck after exchange preparation; a pause also stops work queued before the click.
-      if (deps.entryAllowed && !await deps.entryAllowed(a, sig.releasedAt).catch(() => false)) {
+      if (!await deps.entryAllowed(a, sig.releasedAt).catch(() => false)) {
         return skip(rt, t, "account_paused", false);
       }
       await updateTrade(t.id, { client_order_id: cid, entry_sent_at: new Date(now()) });

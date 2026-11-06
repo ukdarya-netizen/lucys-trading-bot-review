@@ -9,6 +9,7 @@ import { pool } from "@workspace/db";
 import { createBingX } from "./bingx";
 import { loadAccounts } from "./accounts";
 import { createPaperFetch } from "./paper";
+import { accountEntryAllowed } from "./trading-controls";
 
 /** One simulated exchange for the PAPER account (its state lives in ex_paper_state). */
 let paperFetch: ReturnType<typeof createPaperFetch> | null = null;
@@ -102,6 +103,7 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
   await ensureExecutorTables();
   executor = createExecutor({
     loadAccounts,
+    entryAllowed: accountEntryAllowed,
     bingx: (a) => (a.paper
       ? createBingX({ env: "vst", key: a.key, secret: a.secret, host: "https://paper.local", fetchImpl: (paperFetch ??= createPaperFetch()) })
       : createBingX({ env: a.env, key: a.key, secret: a.secret })),
