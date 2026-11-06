@@ -52,7 +52,7 @@ export default function JournalLayout() {
     return <div className="min-h-screen bg-background flex items-center justify-center p-4">
       <div className="max-w-md w-full border border-border bg-card p-8 space-y-5">
         <ShieldAlert className="w-10 h-10 text-primary" />
-        <h1 className="text-xl font-bold uppercase">Личный дневник</h1>
+        <h1 className="text-xl font-bold uppercase">Торговый дневник</h1>
         <p className="text-sm text-muted-foreground">Данные сделок доступны только владельцу после входа.</p>
         <Link href="/sign-in" className="block bg-primary text-primary-foreground text-center p-3 uppercase text-sm font-bold">Войти</Link>
       </div>
