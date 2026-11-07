@@ -7,4 +7,6 @@ When reconciliation cannot confirm exchange state or finds an exchange position 
 
 **Why:** The owner chose «Только уведомлять» for discrepancies, then explicitly asked to reconcile after BingX recovers and close only bot records that the exchange confirms are already closed.
 
-**How to apply:** Use the existing notification channel for warnings and recovery notices. Keep mismatch handling read-only; only finalize the bot ledger after a successful exchange check confirms absence. Preserve normal trade management.
+**How to apply:** Use the existing notification channel for warnings and recovery notices. Keep mismatch handling read-only; only finalize the bot ledger after a successful exchange check confirms absence. Preserve normal trade management. Send a recovery notice only after three consecutive clean reconciliation passes; any new error resets the streak.
+
+**Why:** The owner approved a three-pass recovery threshold after seeing a recovery notice followed immediately by another failure.
