@@ -195,9 +195,10 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     if (body?.code !== 0) {
       const code = Number(body?.code ?? -1);
       const msg = String(body?.msg ?? "");
-      if (code === 100410 || code === 100429 || res.status === 429) {
-        const until = Number(/unblocked after (\d{13})/.exec(msg)?.[1]);
-        blockedUntil.set(path, Number.isFinite(until) && until > Date.now() ? until : Date.now() + 2_000);
+      if (code === 100410 || code === 100429 || code === 109429 || res.status === 429) {
+        const until = Number(/(?:unblocked after|(?:can\s+)?retry after time:)\s*(\d{13})/i.exec(msg)?.[1]);
+        const fallbackMs = code === 109429 ? 480_000 : 2_000;
+        blockedUntil.set(path, Number.isFinite(until) && until > Date.now() ? until : Date.now() + fallbackMs);
         const hits = health.rateHits.get(path) ?? [];
         hits.push(Date.now());
         health.rateHits.set(path, hits.filter((t) => t > Date.now() - 3_600_000));

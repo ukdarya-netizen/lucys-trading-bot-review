@@ -13,7 +13,7 @@ Do not send Telegram warnings for transient reconciliation read failures; keep t
 
 **Why:** BingX failures were flapping and the owner objected to repeated notices. Production showed one outbox row for some messages that appeared twice in Telegram, while autoscale may run multiple senders.
 
-**How to apply:** Keep transient failures visible in health state and logs, not repeated chat alerts; the VST per-position read-error category is log-only. Keep close and critical trade-operation notices. Prevent multiple workers from sending the same queued Telegram message concurrently.
+**How to apply:** Keep transient failures visible in health state and logs, not repeated chat alerts; the VST per-position read-error category is log-only. Keep close and critical trade-operation notices. Prevent multiple workers from sending the same queued Telegram message concurrently. Treat BingX `109429` as an endpoint rate limit and honor its retry-after time before retrying protective orders.
 
 Source-side cancellations are important and must not be dropped while a trade is `opening` or `unknown`. Once BingX confirms closure, notify that the position is closed and its ledger row is no longer in the open list.
 
