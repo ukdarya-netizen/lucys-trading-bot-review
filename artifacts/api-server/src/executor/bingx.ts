@@ -186,7 +186,12 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     }
     const text = await res.text().catch(() => "");
     let body: any;
-    try { body = parseLossless(text); } catch { throw new BingXError(`${method} ${path}: HTTP ${res.status}`, null, res.status >= 500 ? "network" : "http"); }
+    try { body = parseLossless(text); } catch {
+      const diagnostic = path === "/openApi/swap/v2/quote/contracts"
+        ? `; type=${(res.headers.get("content-type") ?? "unknown").replace(/[\r\n]/g, " ").slice(0, 40)}; chars=${text.length}; preview=${JSON.stringify(text.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 48))}`
+        : "";
+      throw new BingXError(`${method} ${path}: invalid JSON HTTP ${res.status}${diagnostic}`, null, res.status >= 500 ? "network" : "http");
+    }
     if (body?.code !== 0) {
       const code = Number(body?.code ?? -1);
       const msg = String(body?.msg ?? "");

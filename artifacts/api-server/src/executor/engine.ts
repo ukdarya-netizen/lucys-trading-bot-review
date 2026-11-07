@@ -82,9 +82,11 @@ export function createExecutor(deps: {
   type NoticeState = { attemptedAt: number; queued: boolean };
   const reconcileNotices = new Map<string, NoticeState>();
   const untrackedNotices = new Map<string, NoticeState>();
+  const reconcileSuccessStreak = new Map<string, number>();
   const lastIdlePositionAudit = new Map<string, number>();
   const NOTICE_REPEAT_MS = 15 * 60_000;
   const NOTICE_RECOVERY_RETRY_MS = 60_000;
+  const RECOVERY_SUCCESS_PASSES = 3;
   const IDLE_POSITION_AUDIT_MS = 60_000;
 
   async function refreshAccounts(): Promise<Runtime[]> {
@@ -141,9 +143,13 @@ export function createExecutor(deps: {
   async function reportReconcileIssues(rt: Runtime, issues: ReconcileIssue[]): Promise<void> {
     const key = rt.acct.id;
     if (!issues.length) {
+      const successes = (reconcileSuccessStreak.get(key) ?? 0) + 1;
+      reconcileSuccessStreak.set(key, successes);
+      if (successes < RECOVERY_SUCCESS_PASSES) return;
       await resolveNotice(reconcileNotices, key, `${rt.acct.label} · Сверка с BingX восстановлена.`);
       return;
     }
+    reconcileSuccessStreak.set(key, 0);
     const symbols = [...new Set(issues.flatMap((issue) => issue.symbol
       ? [`${issue.source ? `${SRC[issue.source] ?? issue.source} · ` : ""}${issue.symbol}`]
       : []))];
