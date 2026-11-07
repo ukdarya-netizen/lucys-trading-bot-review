@@ -78,6 +78,14 @@ export function createExecutor(deps: {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => undefined);
   const runtimes = new Map<string, Runtime>();
+  type ReconcileIssue = { source?: string; symbol?: string; message: string };
+  type NoticeState = { attemptedAt: number; queued: boolean };
+  const reconcileNotices = new Map<string, NoticeState>();
+  const untrackedNotices = new Map<string, NoticeState>();
+  const lastIdlePositionAudit = new Map<string, number>();
+  const NOTICE_REPEAT_MS = 15 * 60_000;
+  const NOTICE_RECOVERY_RETRY_MS = 60_000;
+  const IDLE_POSITION_AUDIT_MS = 60_000;
 
   async function refreshAccounts(): Promise<Runtime[]> {
     const list = await deps.loadAccounts();
@@ -104,6 +112,71 @@ export function createExecutor(deps: {
   const head = (rt: Runtime, t: { symbol: string; source?: string }) =>
     `${t.source ? `${SRC[t.source] ?? t.source} · ` : ""}${t.symbol.replace(/-?USDT$/, "")} · ${rt.acct.label}`;
   const say = (text: string) => deps.send(text).catch(() => undefined);
+  async function queueNotice(state: Map<string, NoticeState>, key: string, text: string): Promise<void> {
+    const attemptedAt = now();
+    const previous = state.get(key);
+    if (previous && attemptedAt - previous.attemptedAt < NOTICE_REPEAT_MS) return;
+    state.set(key, { attemptedAt, queued: false });
+    try {
+      await deps.send(text);
+      state.set(key, { attemptedAt, queued: true });
+    } catch (e) {
+      log("executor: reconcile notification failed", e);
+    }
+  }
+  async function resolveNotice(state: Map<string, NoticeState>, key: string, text: string): Promise<void> {
+    const previous = state.get(key);
+    if (!previous) return;
+    if (!previous.queued) { state.delete(key); return; }
+    const attemptedAt = now();
+    if (attemptedAt - previous.attemptedAt < NOTICE_RECOVERY_RETRY_MS) return;
+    state.set(key, { attemptedAt, queued: true });
+    try {
+      await deps.send(text);
+      state.delete(key);
+    } catch (e) {
+      log("executor: reconcile recovery notification failed", e);
+    }
+  }
+  async function reportReconcileIssues(rt: Runtime, issues: ReconcileIssue[]): Promise<void> {
+    const key = rt.acct.id;
+    if (!issues.length) {
+      await resolveNotice(reconcileNotices, key, `${rt.acct.label} · Сверка с BingX восстановлена.`);
+      return;
+    }
+    const symbols = [...new Set(issues.flatMap((issue) => issue.symbol
+      ? [`${issue.source ? `${SRC[issue.source] ?? issue.source} · ` : ""}${issue.symbol}`]
+      : []))];
+    const listed = symbols.slice(0, 6).join(", ");
+    const more = symbols.length > 6 ? ` и ещё ${symbols.length - 6}` : "";
+    await queueNotice(reconcileNotices, key, [
+      `ВНИМАНИЕ: ${rt.acct.label} · сверка с BingX не подтверждена.`,
+      symbols.length ? `Позиции: ${listed}${more}.` : "Не удалось прочитать состояние счёта.",
+      `Ошибка: ${issues[0]!.message}`,
+      "Проверь позицию и стоп на BingX. Уведомление не закрывает позицию и не блокирует новые входы.",
+    ].join("\n"));
+  }
+  async function reportUntrackedPositions(rt: Runtime, trades: Trade[], positions: Position[]): Promise<void> {
+    const tracked = new Set(trades.map((trade) => `${exSymbol(trade.symbol)}:${posSide(trade.side)}`));
+    const current = new Set<string>();
+    for (const position of positions) {
+      if (!Number.isFinite(position.qty) || Math.abs(position.qty) <= 1e-12) continue;
+      if (tracked.has(`${position.symbol}:${position.positionSide}`)) continue;
+      const key = `${rt.acct.id}|${position.symbol}|${position.positionSide}`;
+      current.add(key);
+      await queueNotice(untrackedNotices, key, [
+        `ВНИМАНИЕ: на BingX найдена позиция без активной записи бота: ${position.symbol.replace(/-/g, "")} ${position.positionSide}.`,
+        `Объём: ${fmt(position.qty)} · средняя цена: ${fmt(position.avgPrice)}.`,
+        "Это может быть ручная позиция или несверенная сделка. Проверь её и стоп в кабинете BingX; бот только уведомляет.",
+      ].join("\n"));
+    }
+    const prefix = `${rt.acct.id}|`;
+    for (const [key] of untrackedNotices) {
+      if (!key.startsWith(prefix) || current.has(key)) continue;
+      const [, symbol, side] = key.split("|");
+      await resolveNotice(untrackedNotices, key, `${rt.acct.label} · Повторная сверка больше не показывает позицию ${symbol} ${side} вне активных сделок бота. Проверь её состояние в BingX.`);
+    }
+  }
   // Price factor of a trade whose symbol differs on BingX (source price × factor = BingX price).
   const factors = new Map<number, number>();
   async function factorOf(t: { id: number }): Promise<number> {
@@ -540,12 +613,19 @@ export function createExecutor(deps: {
   const isBtc = (symbol: string) => /^BTC-?USDT$/.test(symbol);
 
   // ---------------- reconciliation ----------------
-  async function reconcile(rt: Runtime): Promise<void> {
+  async function reconcile(rt: Runtime): Promise<ReconcileIssue[] | null> {
     const trades = await activeTrades(rt.acct.id);
-    if (!trades.length) return;
+    if (!trades.length) {
+      const auditedAt = now();
+      if (auditedAt - (lastIdlePositionAudit.get(rt.acct.id) ?? 0) < IDLE_POSITION_AUDIT_MS) return null;
+      lastIdlePositionAudit.set(rt.acct.id, auditedAt);
+    }
     const all = await rt.ex.positions(undefined, "normal");
+    await reportUntrackedPositions(rt, trades, all);
+    if (!trades.length) return [];
     // One request for the open orders of every symbol in this pass (BingX limits openOrders: 100410).
     await rt.ex.prefetchOpenOrders(trades.map((t) => t.symbol)).catch(() => undefined);
+    const issues: ReconcileIssue[] = [];
     await Promise.all(trades.map((t) => withLock(rt, t.symbol, async () => {
       const cur = await tradeById(t.id);
       if (!cur || !["opening", "open", "closing", "unknown"].includes(cur.status)) return;
@@ -586,11 +666,14 @@ export function createExecutor(deps: {
       if (cur.take_pct) await ensureTake(rt, cur, pos);
       if (ownMgmt(cur)) await manage(rt, (await tradeById(cur.id))!);
     }).catch(async (e) => {
+      const message = errText(e);
+      issues.push({ source: t.source, symbol: t.symbol, message });
       log("executor: reconcile trade failed", e);
       // Kept for the owner (a repeated error is stored once a minute at most).
       const last = await pool.query("SELECT 1 FROM ex_events WHERE trade_id = $1 AND kind = 'reconcile_error' AND created_at > now() - interval '1 minute'", [t.id]).catch(() => ({ rowCount: 1 }));
-      if (!last.rowCount) await event(rt.acct.id, t, "reconcile_error", { message: errText(e) }).catch(() => undefined);
+      if (!last.rowCount) await event(rt.acct.id, t, "reconcile_error", { message }).catch(() => undefined);
     })));
+    return issues;
   }
 
   // ---------------- public ----------------
@@ -639,9 +722,23 @@ export function createExecutor(deps: {
   /** Owner 2026-11-06: each account's result is returned, so Bot Health shows an account whose pass fails. */
   async function reconcileAll(): Promise<Array<{ id: string; label: string; ok: boolean; error: string | null }>> {
     const rts = await refreshAccounts().catch(() => [...runtimes.values()]);
-    return Promise.all(rts.map((rt) => reconcile(rt)
-      .then(() => ({ id: rt.acct.id, label: rt.acct.label, ok: true, error: null }))
-      .catch((e) => { log(`executor: reconcile ${rt.acct.id} failed`, e); return { id: rt.acct.id, label: rt.acct.label, ok: false, error: errText(e) }; })));
+    return Promise.all(rts.map(async (rt) => {
+      try {
+        const issues = await reconcile(rt);
+        if (issues === null) return { id: rt.acct.id, label: rt.acct.label, ok: true, error: null };
+        if (issues.length) {
+          await reportReconcileIssues(rt, issues);
+          return { id: rt.acct.id, label: rt.acct.label, ok: false, error: issues[0]!.message };
+        }
+        await reportReconcileIssues(rt, []);
+        return { id: rt.acct.id, label: rt.acct.label, ok: true, error: null };
+      } catch (e) {
+        const message = errText(e);
+        await reportReconcileIssues(rt, [{ message }]);
+        log(`executor: reconcile ${rt.acct.id} failed`, e);
+        return { id: rt.acct.id, label: rt.acct.label, ok: false, error: message };
+      }
+    }));
   }
 
   return { onSignal, onCommand, onSourceState, reconcileAll, refreshAccounts, runtimes };
