@@ -9,9 +9,11 @@ The owner authorized market-closing a BingX position that has no active bot trad
 
 **How to apply:** Restrict automatic exchange writes to published owner REAL/VST. Recheck the active ledger and current exchange position before every market order. After closure, verify absence before canceling matching protective orders. Keep normal trade management intact; do not close tracked trades because of unrelated errors.
 
-Send one warning per reconciliation incident and a single “all positions match” notice only after three distinct clean passes. Any new issue resets the clean streak; deduplicate state across production instances. The bot still books an active ledger trade as closed only after BingX confirms its absence.
+Do not send Telegram warnings for transient reconciliation read failures; keep them in health state and logs while retrying. Send “all positions match” only after three clean passes, at most once per account per 10 minutes. Serialize Telegram outbox delivery across production instances with a database-level lock. Close notices remain tied to confirmed exchange absence.
 
-**Why:** Repeated timeout/recovery Telegram messages were confusing; the owner wants only a confirmed all-matching status and no repeated incident messages.
+**Why:** BingX failures were flapping and the owner objected to repeated notices. Production showed one outbox row for some messages that appeared twice in Telegram, while autoscale may run multiple senders.
+
+**How to apply:** Keep transient failures visible in health state and logs, not repeated chat alerts; the VST per-position read-error category is log-only. Keep close and critical trade-operation notices. Prevent multiple workers from sending the same queued Telegram message concurrently.
 
 Source-side cancellations are important and must not be dropped while a trade is `opening` or `unknown`. Once BingX confirms closure, notify that the position is closed and its ledger row is no longer in the open list.
 

@@ -89,6 +89,7 @@ export function createExecutor(deps: {
   const ORPHAN_CLOSE_RETRY_MS = 60_000;
   const ORPHAN_CLOSE_MAX_ATTEMPTS_PER_HOUR = 3;
   const IDLE_POSITION_AUDIT_MS = 60_000;
+  const RECONCILE_MATCH_NOTICE_COOLDOWN_MS = 10 * 60_000;
 
   async function refreshAccounts(): Promise<Runtime[]> {
     const list = await deps.loadAccounts();
@@ -137,11 +138,6 @@ export function createExecutor(deps: {
         if (hasIssues) {
           state = "unverified";
           cleanStreak = 0;
-          if (!incidentActive) {
-            notice = issues.some((issue) => issue.kind === "untracked")
-              ? `${rt.acct.label} · сверка не подтверждена: есть позиция без записи бота. Проверяю повторно.`
-              : `${rt.acct.label} · сверка не подтверждена. BingX не подтвердил состояние; повторяю проверку.`;
-          }
           if (priorState === "unverified") {
             await client.query("COMMIT");
             return;
@@ -159,7 +155,11 @@ export function createExecutor(deps: {
           cleanStreak = priorState === "recovering" ? Number(prior.cleanStreak ?? 0) + 1 : 1;
           state = cleanStreak >= ORPHAN_CONFIRMATIONS ? "matched" : "recovering";
           if (state === "matched") {
-            notice = `${rt.acct.label} · Сверка подтверждена: все позиции совпадают.`;
+            const lastMatchedNoticeAt = Date.parse(String(prior.lastMatchedNoticeAt ?? ""));
+            if (!Number.isFinite(lastMatchedNoticeAt) || now() - lastMatchedNoticeAt >= RECONCILE_MATCH_NOTICE_COOLDOWN_MS) {
+              notice = `${rt.acct.label} · Сверка подтверждена: все позиции совпадают.`;
+              prior.lastMatchedNoticeAt = new Date(now()).toISOString();
+            }
           }
         }
 
@@ -171,6 +171,7 @@ export function createExecutor(deps: {
             cleanStreak,
             incidentActive: hasIssues || (state !== "matched" && incidentActive),
             message: issues[0]?.message ?? null,
+            lastMatchedNoticeAt: prior.lastMatchedNoticeAt ?? null,
             updatedAt: new Date(now()).toISOString(),
           })],
         );
