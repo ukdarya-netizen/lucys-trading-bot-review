@@ -87,9 +87,9 @@ export async function readSourceSync(source: SyncSource, afterId = 0, fetchImpl:
 
 const SIGNAL_NUM = /-(\d+)$/;
 async function syncSource(ex: Executor, source: SyncSource): Promise<number> {
-  // Only while there is an open trade of this source; start just before the oldest one.
+  // Only while there is an active trade of this source; start just before the oldest one.
   const r = await pool.query<{ source_signal_id: string }>(
-    "SELECT source_signal_id FROM ex_trades WHERE source = $1 AND status IN ('open', 'closing') ORDER BY id", [source]);
+    "SELECT source_signal_id FROM ex_trades WHERE source = $1 AND status IN ('opening', 'open', 'closing', 'unknown') ORDER BY id", [source]);
   if (!r.rowCount) return 0;
   const nums = r.rows.map((x) => Number(SIGNAL_NUM.exec(x.source_signal_id)?.[1])).filter((n) => Number.isSafeInteger(n) && n > 0);
   const after = nums.length ? Math.max(0, Math.min(...nums) - 1) : 0;

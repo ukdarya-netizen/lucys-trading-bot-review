@@ -1,2 +1,2 @@
 - [Migration constraints](migration-constraints.md) — preserve the old trading bot unchanged; isolate all checks and never substitute an unverified GitHub version.
-- [Reconciliation alerts](reconciliation-alerts.md) — discrepancies should notify the owner only; do not block entries or act on positions because of an alert.
+- [Reconciliation alerts](reconciliation-alerts.md) — close owner REAL/VST orphan positions only after confirmed snapshots; cancel matching protection and deduplicate notices.
