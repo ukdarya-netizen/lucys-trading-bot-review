@@ -30,6 +30,7 @@ import {
 import { productionTrading } from "./trading-controls";
 import { fmt, pct, type Sender } from "./telegram";
 import { closeLine, resultLine, stopCloseKey, stopKindFor, stopMoveLine, type StopKind } from "./texts";
+import { sourceActionKind, sourceSyncConfirmed, type SourceSyncStatus } from "./source-state";
 
 export type SignalIn = {
   sourceSignalId: string; source: string; symbol: string; side: Side; pattern: string | null;
@@ -73,6 +74,7 @@ export function createExecutor(deps: {
   entryAllowed: (account: Account, releasedAt: number, source: string) => Promise<boolean>;
   bingx: (a: Account) => BingX;
   send: Sender;
+  sourceSyncStatus?: (source: string) => SourceSyncStatus | null | undefined;
   now?: () => number;
   log?: (msg: string, extra?: unknown) => void;
 }) {
@@ -988,11 +990,13 @@ export function createExecutor(deps: {
       const trades = await activeTrades(rt.acct.id);
       for (const t of trades) {
         const s = map.get(t.source_signal_id);
-        if (!s || ownMgmt(t)) continue;
+        if (!s) continue;
+        const actionKind = sourceActionKind(s.action);
+        if (actionKind === "review" || (ownMgmt(t) && actionKind !== "close")) continue;
         await withLock(rt, t.symbol, async () => {
           const cur = await tradeById(t.id);
           if (!cur || !["opening", "open", "closing", "unknown"].includes(cur.status)) return;
-          if (s.action === "close") {
+          if (actionKind === "close") {
             if (cur.status === "opening" || cur.status === "unknown") {
               await updateTrade(cur.id, { pending_close_reason: "source:source_sync" });
             } else if (cur.status === "open") {
@@ -1011,6 +1015,25 @@ export function createExecutor(deps: {
     }
   }
 
+  async function sourceSyncIssues(rt: Runtime): Promise<ReconcileIssue[]> {
+    if (!deps.sourceSyncStatus) return [];
+    const trades = await activeTrades(rt.acct.id);
+    const sources = [...new Set(trades.map((trade) => trade.source))];
+    const issues: ReconcileIssue[] = [];
+    for (const source of sources) {
+      const status = deps.sourceSyncStatus(source);
+      if (!sourceSyncConfirmed(status, now())) {
+        issues.push({
+          source,
+          message: status?.error
+            ? `Source state not confirmed (${source}): ${status.error}`
+            : `Source state not confirmed (${source})`,
+        });
+      }
+    }
+    return issues;
+  }
+
   /** Owner 2026-11-06: each account's result is returned, so Bot Health shows an account whose pass fails. */
   async function reconcileAll(): Promise<Array<{ id: string; label: string; ok: boolean; error: string | null }>> {
     const rts = await refreshAccounts().catch(() => [...runtimes.values()]);
@@ -1018,9 +1041,18 @@ export function createExecutor(deps: {
       try {
         const issues = await reconcile(rt);
         if (issues === null) return { id: rt.acct.id, label: rt.acct.label, ok: true, error: null };
-        if (issues.length) {
-          await reportReconcileIssues(rt, issues);
-          return { id: rt.acct.id, label: rt.acct.label, ok: false, error: issues[0]!.message };
+        const sourceIssues = await sourceSyncIssues(rt);
+        const unsettledTrades = (await activeTrades(rt.acct.id))
+          .filter((trade) => trade.status !== "open")
+          .map((trade) => ({
+            source: trade.source,
+            symbol: trade.symbol,
+            message: `Trade settlement not confirmed: ${trade.symbol} (${trade.status})`,
+          }));
+        const allIssues = [...issues, ...sourceIssues, ...unsettledTrades];
+        if (allIssues.length) {
+          await reportReconcileIssues(rt, allIssues);
+          return { id: rt.acct.id, label: rt.acct.label, ok: false, error: allIssues[0]!.message };
         }
         await reportReconcileIssues(rt, []);
         return { id: rt.acct.id, label: rt.acct.label, ok: true, error: null };

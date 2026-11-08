@@ -18,6 +18,7 @@ import { closeReasonText } from "./texts";
 import { createIntakeHandler } from "./intake";
 import { BTC_MAX_LEVERAGE, ensureExecutorTables, getBtcSettings, getSourceSettings, saveSourceSettings, type SourceSettings } from "./store";
 import { nihilistStrategies, nihilistStrategy } from "./plan";
+import { missingSourceSignals, sourceActionKind } from "./source-state";
 import { pumpTelegram, telegramOutboxStatus, telegramSender } from "./telegram";
 
 export const executorEnabled = () => process.env.EXECUTOR_V2 === "1";
@@ -95,6 +96,14 @@ async function syncSource(ex: Executor, source: SyncSource): Promise<number> {
   const after = nums.length ? Math.max(0, Math.min(...nums) - 1) : 0;
   const states = await readSourceSync(source, after);
   await ex.onSourceState(states);
+  const missing = missingSourceSignals(r.rows.map((row) => row.source_signal_id), states.map((state) => state.sourceSignalId));
+  if (missing.length) throw new Error(`${source} position sync omitted ${missing.length} active signal(s)`);
+  if (states.some((state) => sourceActionKind(state.action) === "review")) {
+    throw new Error(`${source} has a cancellation/reclassification requiring review`);
+  }
+  if (states.some((state) => sourceActionKind(state.action) === "unknown")) {
+    throw new Error(`${source} position sync returned an unrecognized action`);
+  }
   return states.length;
 }
 
@@ -108,6 +117,7 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
       ? createBingX({ env: "vst", key: a.key, secret: a.secret, host: "https://paper.local", fetchImpl: (paperFetch ??= createPaperFetch()) })
       : createBingX({ env: a.env, key: a.key, secret: a.secret })),
     send: telegramSender,
+    sourceSyncStatus: (source) => syncState[source],
     log,
   });
   handler = createIntakeHandler(executor, { log });

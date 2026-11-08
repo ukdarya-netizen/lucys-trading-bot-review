@@ -260,7 +260,7 @@ test("Nihilist sync: a missed trailing move is applied to a short, a missed clos
   answer = "down";
   await assert.rejects(readSourceSync("nihilist", 11, fetchImpl));
   assert.equal((await pool.query("SELECT status FROM ex_trades WHERE source_signal_id = 'nh-signal-12'")).rows[0].status, "open");
-  answer = { positions: [{ sourceSignalId: "nh-signal-12", sourceAction: "close", sourceStopLossPrice: 1.7 }], nextAfterId: null };
+  answer = { positions: [{ sourceSignalId: "nh-signal-12", sourceAction: "smart_cancel", sourceStopLossPrice: 1.7 }], nextAfterId: null };
   await ex.onSourceState(await readSourceSync("nihilist", 11, fetchImpl));
   const done = (await pool.query("SELECT * FROM ex_trades WHERE source_signal_id = 'nh-signal-12'")).rows[0];
   assert.equal(done.status, "closed");
