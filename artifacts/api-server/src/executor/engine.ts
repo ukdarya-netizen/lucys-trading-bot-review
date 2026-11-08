@@ -25,7 +25,8 @@ import {
   takeFor, takePrice, topUpAmount, type Side,
 } from "./plan";
 import {
-  activeTrades, createTrade, event, getBtcSettings, getSourceSettings, symbolBusy, tradeById, tradesForSignal, updateTrade, type Trade,
+  activeTrades, createTrade, event, getBtcSettings, getSourceSettings, symbolBusy, tradeById, tradesForSignal, updateTrade,
+  updateTradeCommandSequence, type Trade,
 } from "./store";
 import { productionTrading } from "./trading-controls";
 import { fmt, pct, type Sender } from "./telegram";
@@ -42,8 +43,9 @@ export type SignalIn = {
   maxHoldH?: number | null;
 };
 export type CommandIn = {
-  commandId: string; sourceSignalId: string; symbol: string; type: "close" | "move_stop" | "cancel_entry";
+  commandId: string; sourceSignalId: string; symbol: string; type: "close" | "move_stop" | "cancel_entry" | "position_review";
   seq: number | null; at: number; reason: string; stopPrice: number | null; fraction: number | null;
+  sourceAction?: string | null; trackerStatus?: string | null;
 };
 
 type Runtime = { acct: Account; ex: BingX; locks: Map<string, Promise<unknown>>; hedge?: boolean };
@@ -843,12 +845,124 @@ export function createExecutor(deps: {
     ].filter(Boolean).join("\n"));
   }
 
+  async function recordSourcePositionReview(
+    rt: Runtime,
+    t: Trade,
+    cmd: CommandIn,
+  ): Promise<{ exchangeState: "open" | "not_found" | "unavailable"; position: Position | null }> {
+    let position: Position | null = null;
+    let exchangeState: "open" | "not_found" | "unavailable" = "unavailable";
+    let observationError: string | null = null;
+    try {
+      position = await findPosition(rt, t, "normal");
+      exchangeState = position ? "open" : "not_found";
+    } catch (error) {
+      observationError = errText(error).slice(0, 160);
+    }
+    await event(rt.acct.id, t, "source_position_review", {
+      commandId: cmd.commandId,
+      commandType: cmd.type,
+      sourceReason: cmd.reason,
+      sourceAction: cmd.sourceAction ?? null,
+      trackerStatus: cmd.trackerStatus ?? null,
+      ledgerStatus: t.status,
+      exchangeState,
+      exchangeQty: position?.qty ?? null,
+      exchangeLookup: "symbol_side",
+      closeRequested: cmd.type === "cancel_entry" ||
+        (cmd.type === "position_review" &&
+          (sourceActionKind(cmd.sourceAction ?? "") === "close" || sourceActionKind(cmd.trackerStatus ?? "") === "close")),
+      observedAt: new Date(now()).toISOString(),
+      ...(observationError ? { observationError } : {}),
+    });
+    return { exchangeState, position };
+  }
+
+  const isSourceCancellation = (cmd: CommandIn) =>
+    cmd.type === "cancel_entry" || (cmd.type === "position_review" &&
+      (sourceActionKind(cmd.sourceAction ?? "") === "close" || sourceActionKind(cmd.trackerStatus ?? "") === "close"));
+
   // ---------------- commands from the source ----------------
   async function applyCommand(rt: Runtime, t: Trade, cmd: CommandIn): Promise<void> {
     if (cmd.seq !== null && cmd.seq <= t.last_command_seq) return; // already applied (or older)
-    const done = () => updateTrade(t.id, { last_command_seq: cmd.seq ?? t.last_command_seq });
-    if (["closed", "skipped", "failed"].includes(t.status)) { await done(); return; }
+    const done = () => cmd.seq === null ? Promise.resolve(t) : updateTradeCommandSequence(t.id, cmd.seq);
+    const cancellation = isSourceCancellation(cmd);
+    const reviewOnly = cmd.type === "position_review" && !cancellation;
+    if (t.status === "closed") {
+      if (reviewOnly || cancellation) await recordSourcePositionReview(rt, t, cmd);
+      await done();
+      return;
+    }
+    if (["skipped", "failed"].includes(t.status) && !cancellation) {
+      if (reviewOnly) await recordSourcePositionReview(rt, t, cmd);
+      await done();
+      return;
+    }
     await event(rt.acct.id, t, "command", { ...cmd });
+    if (reviewOnly) {
+      await recordSourcePositionReview(rt, t, cmd);
+      await done();
+      return;
+    }
+    if (cancellation) {
+      const reason = "source:" + (cmd.reason || "cancelled");
+      const originalStatus = t.status;
+      const alreadyQueued = t.status === "closing" && t.pending_close_reason?.startsWith("source:") === true;
+      const retryAsClosing = ["open", "closing", "skipped", "failed"].includes(t.status);
+      const pending = alreadyQueued ? t : await updateTrade(t.id, {
+        ...(retryAsClosing ? { status: "closing" as const } : {}),
+        pending_close_reason: reason,
+      });
+      const observation = await recordSourcePositionReview(rt, t, cmd);
+      if (observation.exchangeState === "open" && observation.position) {
+        const current = await tradeById(t.id) ?? pending;
+        const retryDue = !alreadyQueued || now() - t.updated_at.getTime() >= 60_000;
+        if (retryDue) {
+          const needsAdoption = current.status !== "closing" || !current.entry_price || !current.initial_qty;
+          const closeTrade = needsAdoption ? await updateTrade(t.id, {
+            status: "closing",
+            pending_close_reason: reason,
+            qty: observation.position.qty,
+            initial_qty: current.initial_qty ?? observation.position.qty,
+            entry_price: current.entry_price ?? observation.position.avgPrice,
+            opened_at: current.opened_at ?? current.entry_sent_at ?? new Date(now()),
+            liquidation_price: observation.position.liquidationPrice,
+            margin: observation.position.margin,
+          }) : current;
+          await closeMarket(rt, closeTrade, reason);
+        }
+      } else if (observation.exchangeState === "not_found") {
+        const current = await tradeById(t.id);
+        if (current && ["open", "closing"].includes(originalStatus)) {
+          await finalize(rt, current);
+        } else if (current && ["skipped", "failed"].includes(originalStatus)) {
+          await updateTrade(t.id, { status: originalStatus, pending_close_reason: null });
+        } else if (current && ["opening", "unknown"].includes(originalStatus)) {
+          const order = current.client_order_id
+            ? await rt.ex.queryOrder(current.symbol, { clientOrderId: current.client_order_id }, "entry")
+            : null;
+          if (order && ["NEW", "PARTIALLY_FILLED"].includes(order.status) && order.orderId) {
+            await rt.ex.cancelOrder(current.symbol, order.orderId, "entry");
+          }
+          if (order && order.executedQty > 0) {
+            await updateTrade(t.id, {
+              status: "closing",
+              qty: order.executedQty,
+              initial_qty: current.initial_qty ?? order.executedQty,
+              entry_price: current.entry_price ?? (order.avgPrice > 0 ? order.avgPrice : null),
+              opened_at: current.opened_at ?? current.entry_sent_at ?? new Date(order.time || now()),
+            });
+          } else if (!order || ["CANCELED", "CANCELLED", "REJECTED", "EXPIRED"].includes(order.status)) {
+            await updateTrade(t.id, { status: "skipped", reason: "source_cancelled", pending_close_reason: null });
+            await event(rt.acct.id, current, "skipped", { reason: "source_cancelled", sourceCancellation: true });
+          }
+        }
+      }
+      // unavailable remains pending; reconciliation retries against BingX.
+      // Command-sequence writes do not touch updated_at, which paces close retries.
+      await done();
+      return;
+    }
     // The bot manages this Nihilist trade itself: Nihilist's stop moves and closes are not followed,
     // except a close at the end of the holding time (the same limit as the bot's own).
     if (ownMgmt(t) && (cmd.type === "move_stop" || (cmd.type === "close" && cmd.reason !== "expired"))) { await done(); return; }
@@ -928,8 +1042,39 @@ export function createExecutor(deps: {
           return;
         }
         if (age > 120_000 || cur.status === "opening") {
-          const order = cur.client_order_id ? await rt.ex.queryOrder(cur.symbol, { clientOrderId: cur.client_order_id }).catch(() => null) : null;
-          if (order && order.executedQty > 0) { await updateTrade(cur.id, { status: "closing", entry_price: order.avgPrice, qty: order.executedQty, initial_qty: order.executedQty, opened_at: new Date(order.time || now()) }); await finalize(rt, (await tradeById(cur.id))!); return; }
+          const sourceClosePending = cur.pending_close_reason?.startsWith("source:") === true;
+          const order = cur.client_order_id
+            ? sourceClosePending
+              ? await rt.ex.queryOrder(cur.symbol, { clientOrderId: cur.client_order_id })
+              : await rt.ex.queryOrder(cur.symbol, { clientOrderId: cur.client_order_id }).catch(() => null)
+            : null;
+          if (sourceClosePending && order && ["NEW", "PARTIALLY_FILLED"].includes(order.status) && order.orderId) {
+            await rt.ex.cancelOrder(cur.symbol, order.orderId);
+          }
+          if (order && order.executedQty > 0) {
+            const closing = await updateTrade(cur.id, {
+              status: "closing",
+              entry_price: cur.entry_price ?? (order.avgPrice > 0 ? order.avgPrice : null),
+              qty: order.executedQty,
+              initial_qty: cur.initial_qty ?? order.executedQty,
+              opened_at: cur.opened_at ?? new Date(order.time || now()),
+            });
+            if (sourceClosePending) {
+              const latePosition = await findPosition(rt, closing, "normal");
+              if (latePosition) await closeMarket(rt, closing, cur.pending_close_reason!);
+              else await finalize(rt, closing);
+            } else {
+              await finalize(rt, closing);
+            }
+            return;
+          }
+          if (sourceClosePending) {
+            if (!cur.client_order_id || !order || ["CANCELED", "CANCELLED", "REJECTED", "EXPIRED"].includes(order.status)) {
+              await updateTrade(cur.id, { status: "skipped", reason: "source_cancelled", pending_close_reason: null });
+              await event(rt.acct.id, cur, "skipped", { reason: "source_cancelled", sourceCancellation: true });
+            }
+            return;
+          }
           await fail(rt, cur, "entry_not_found");
         }
         return;

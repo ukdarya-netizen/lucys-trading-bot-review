@@ -160,6 +160,118 @@ test("refusals: stale, price already beyond the stop, one position per symbol; f
   strategy = resolveStrategy({ strategy: "take5" });
 });
 
+test("source cancellation closes only the confirmed side and preserves opposite-side protection", async () => {
+  fake.setPrice("BIRB-USDT", 100);
+  await ex.onSignal(sig(63, "BIRBUSDT", 91));
+  const short = parseSignal({
+    sourceSignalId: "cab-signal-64", patternId: "liquidation_cascade", confirmationStatus: "confirmed",
+    signalAt: new Date().toISOString(), symbol: "BIRBUSDT", side: "sell", orderType: "market", quantity: "1",
+    referencePrice: "100", stopLoss: "109",
+  }, "cab", Date.now());
+  assert.ok(short.ok, JSON.stringify(short));
+  await ex.onSignal(short.value);
+  assert.equal((await trade(64)).status, "open");
+  const marketOrdersBefore = fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length;
+
+  const cancel = parseCommand({
+    commandId: "c63-cancel", sourceSignalId: "cab-signal-63", symbol: "BIRBUSDT", type: "cancel_entry",
+    eventSeq: 1, eventAt: new Date().toISOString(), reason: "source_cancelled",
+  }, Date.now());
+  assert.ok(cancel.ok);
+  await ex.onCommand(cancel.value);
+  assert.equal((await trade(63)).status, "closed");
+  assert.equal((await trade(64)).status, "open", "opposite-side position remains open");
+  assert.equal(fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length, marketOrdersBefore + 1);
+  assert.equal(newOrders("BIRB-USDT", "STOP_MARKET").filter((order) => order.positionSide === "SHORT").length, 1);
+  const cleanup = parseCommand({
+    commandId: "c64-cleanup", sourceSignalId: "cab-signal-64", symbol: "BIRBUSDT", type: "close",
+    eventSeq: 1, eventAt: new Date().toISOString(), reason: "test_cleanup",
+  }, Date.now());
+  assert.ok(cleanup.ok);
+  await ex.onCommand(cleanup.value);
+  assert.equal((await trade(64)).status, "closed");
+});
+
+test("cancelled position_review closes; reclassified review only observes", async () => {
+  fake.setPrice("ZZZ-USDT", 100);
+  await ex.onSignal(sig(65, "ZZZUSDT", 91));
+  const cancelled = parseCommand({
+    commandId: "c65-review", sourceSignalId: "cab-signal-65", symbol: "ZZZUSDT", type: "position_review",
+    eventSeq: 1, eventAt: new Date().toISOString(), reason: "source_cancelled", action: "review",
+    sourceStatus: "cancelled", closePosition: false,
+  }, Date.now());
+  assert.ok(cancelled.ok);
+  assert.equal(cancelled.value.trackerStatus, "cancelled");
+  await ex.onCommand(cancelled.value);
+  assert.equal((await trade(65)).status, "closed");
+
+  fake.setPrice("YYY-USDT", 100);
+  await ex.onSignal(sig(66, "YYYUSDT", 91));
+  const ordersBeforeReview = fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length;
+  const reclassified = parseCommand({
+    commandId: "c66-review", sourceSignalId: "cab-signal-66", symbol: "YYYUSDT", type: "position_review",
+    eventSeq: 1, eventAt: new Date().toISOString(), reason: "reclassified", action: "review",
+    trackerStatus: "reclassified",
+  }, Date.now());
+  assert.ok(reclassified.ok);
+  await ex.onCommand(reclassified.value);
+  assert.equal((await trade(66)).status, "open");
+  assert.equal(fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length, ordersBeforeReview, "reclassification alone must not close a position");
+  const cleanup = parseCommand({
+    commandId: "c66-cleanup", sourceSignalId: "cab-signal-66", symbol: "YYYUSDT", type: "close",
+    eventSeq: 2, eventAt: new Date().toISOString(), reason: "test_cleanup",
+  }, Date.now());
+  assert.ok(cleanup.ok);
+  await ex.onCommand(cleanup.value);
+  assert.equal((await trade(66)).status, "closed");
+});
+
+test("repeated cancellation does not postpone a pending BingX close retry", async () => {
+  fake.setPrice("AAA-USDT", 100);
+  await ex.onSignal(sig(67, "AAAUSDT", 91));
+  const opened = await trade(67);
+  const marketOrdersBefore = fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length;
+  fake.rateLimit("/openApi/swap/v2/trade/order", 1);
+
+  const first = parseCommand({
+    commandId: "c67-cancel-1", sourceSignalId: "cab-signal-67", symbol: "AAAUSDT", type: "cancel_entry",
+    eventSeq: 1, eventAt: new Date().toISOString(), reason: "source_cancelled",
+  }, Date.now());
+  assert.ok(first.ok);
+  await ex.onCommand(first.value);
+  const pending = await trade(67);
+  assert.equal(pending.status, "closing");
+  const retryAt = new Date(pending.updated_at).getTime();
+
+  const repeated = parseCommand({
+    commandId: "c67-cancel-2", sourceSignalId: "cab-signal-67", symbol: "AAAUSDT", type: "cancel_entry",
+    eventSeq: 2, eventAt: new Date().toISOString(), reason: "source_cancelled",
+  }, Date.now());
+  assert.ok(repeated.ok);
+  await ex.onCommand(repeated.value);
+  assert.equal(new Date((await trade(67)).updated_at).getTime(), retryAt);
+  assert.equal(fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length, marketOrdersBefore, "no duplicate market order during the retry window");
+
+  await pool.query("UPDATE ex_trades SET updated_at = now() - interval '61 seconds' WHERE id = $1", [opened.id]);
+  await ex.reconcileAll();
+  assert.equal((await trade(67)).status, "closed");
+  assert.equal(fake.calls.filter((call) =>
+    call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
+  ).length, marketOrdersBefore + 1);
+});
+
 test("restart in the middle of an entry: the reconciler adopts the exchange position and protects it", async () => {
   fake.setPrice("BIRB-USDT", 100);
   // An order that reached the exchange, but the process died before booking it.
