@@ -15,6 +15,12 @@ Do not send Telegram warnings for transient reconciliation read failures; keep t
 
 **How to apply:** Keep transient failures visible in health state and logs, not repeated chat alerts; the VST per-position read-error category is log-only. Keep close and critical trade-operation notices. Prevent multiple workers from sending the same queued Telegram message concurrently. Treat BingX `109429` as an endpoint rate limit and honor its retry-after time before retrying protective orders.
 
+An “all positions match” notice certifies only that the executor ledger matches the BingX position snapshot for that account. It does not certify that the upstream source bot's cancellation/reclassification state was received or applied.
+
+**Why:** Production showed an INUSDT account-level match after its executor trade had already been marked manually closed; this does not prove the upstream cancellation event was handled.
+
+**How to apply:** Scope reconciliation status and user-facing text to the exact systems checked. Do not claim source consistency until the corresponding source event has been received and applied or explicitly marked for review.
+
 Source-side cancellations are important and must not be dropped while a trade is `opening` or `unknown`. Once BingX confirms closure, notify that the position is closed and its ledger row is no longer in the open list.
 
 **Why:** The owner emphasized that positions can be cancelled and must be reconciled, with a clear closure notice and removal from CAB «Открытые».
