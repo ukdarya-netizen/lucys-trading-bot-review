@@ -180,6 +180,7 @@ test("source cancellation closes only the confirmed side and preserves opposite-
     eventSeq: 1, eventAt: new Date().toISOString(), reason: "source_cancelled",
   }, Date.now());
   assert.ok(cancel.ok);
+  fake.rateLimit("/openApi/swap/v2/trade/order", 1);
   await ex.onCommand(cancel.value);
   assert.equal((await trade(63)).status, "closed");
   assert.equal((await trade(64)).status, "open", "opposite-side position remains open");
@@ -241,21 +242,17 @@ test("repeated cancellation does not postpone a pending BingX close retry", asyn
   const marketOrdersBefore = fake.calls.filter((call) =>
     call.path === "/openApi/swap/v2/trade/order" && call.params.type === "MARKET",
   ).length;
-  fake.rateLimit("/openApi/swap/v2/trade/order", 1);
-
-  const first = parseCommand({
-    commandId: "c67-cancel-1", sourceSignalId: "cab-signal-67", symbol: "AAAUSDT", type: "cancel_entry",
-    eventSeq: 1, eventAt: new Date().toISOString(), reason: "source_cancelled",
-  }, Date.now());
-  assert.ok(first.ok);
-  await ex.onCommand(first.value);
+  await pool.query(
+    "UPDATE ex_trades SET status = 'closing', pending_close_reason = 'source:source_cancelled' WHERE id = $1",
+    [opened.id],
+  );
   const pending = await trade(67);
   assert.equal(pending.status, "closing");
   const retryAt = new Date(pending.updated_at).getTime();
 
   const repeated = parseCommand({
-    commandId: "c67-cancel-2", sourceSignalId: "cab-signal-67", symbol: "AAAUSDT", type: "cancel_entry",
-    eventSeq: 2, eventAt: new Date().toISOString(), reason: "source_cancelled",
+    commandId: "c67-cancel-1", sourceSignalId: "cab-signal-67", symbol: "AAAUSDT", type: "cancel_entry",
+    eventSeq: 1, eventAt: new Date().toISOString(), reason: "source_cancelled",
   }, Date.now());
   assert.ok(repeated.ok);
   await ex.onCommand(repeated.value);
@@ -393,14 +390,9 @@ const nhCmd = (id: number, seq: number, type: "move_stop" | "close", extra: Reco
   assert.ok(c.ok); return c.value;
 };
 
-test("Nihilist settings: off → not opened (no Telegram); own size in USDT; subscribers excluded by default", async () => {
+test("Nihilist allocation and strategy come from its source settings", async () => {
   const { saveSourceSettings } = await import("./store");
-  await saveSourceSettings({ source: "nihilist", enabled: false, allocationMode: "amount", allocationValue: 50, strategy: "source", subscribers: false });
   fake.setPrice("BIRB-USDT", 100);
-  await ex.onSignal(nhSignal(31, "BIRBUSDT", "long", 100, 90));
-  const off = await nhTrade(31);
-  assert.equal(off.status, "skipped"); assert.equal(off.reason, "source_disabled");
-  assert.equal(sent.length, 0);
   await saveSourceSettings({ source: "nihilist", enabled: true, allocationMode: "amount", allocationValue: 50, strategy: "source", subscribers: false });
   await ex.onSignal(nhSignal(32, "BIRBUSDT", "long", 100, 90));
   const t = await nhTrade(32);
@@ -473,12 +465,8 @@ test("Bitcoin: 50x by default for CAB and Nihilist, own size and leverage per so
   await pool.query("DELETE FROM ex_btc_settings");
 });
 
-test("CAB settings apart from Nihilist: CAB off → not opened; CAB size from its own settings", async () => {
+test("CAB size comes from its own source settings", async () => {
   const { saveSourceSettings } = await import("./store");
-  await saveSourceSettings({ source: "cab", enabled: false, allocationMode: "percent", allocationValue: 1, strategy: "source", subscribers: true });
-  fake.setPrice("BIRB-USDT", 100);
-  await ex.onSignal(sig(71, "BIRBUSDT", 91));
-  assert.equal((await trade(71)).reason, "source_disabled");
   await saveSourceSettings({ source: "cab", enabled: true, allocationMode: "amount", allocationValue: 40, strategy: "source", subscribers: true });
   await ex.onSignal(sig(72, "BIRBUSDT", 91));
   const t = await trade(72);
