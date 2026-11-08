@@ -10,11 +10,13 @@ import { createBingX } from "./bingx";
 import type { Account } from "./accounts";
 import { createExecutor } from "./engine";
 import { createFakeBingX } from "./fake-bingx";
+import { syncSource } from "./index";
 import { parseCommand, parseSignal } from "./intake";
 import { resolveStrategy, topUpAmount } from "./plan";
 import { ensureExecutorTables } from "./store";
+import type { SourceSyncStatus } from "./source-state";
 
-const fake = createFakeBingX({ equity: 10_000, prices: { "BIRB-USDT": 100, "IDOL-USDT": 2, "BTC-USDT": 60000, "ZZZ-USDT": 100, "YYY-USDT": 100, "AAA-USDT": 100, "CCC-USDT": 100, "MOG-USDT": 0.0000005 } });
+const fake = createFakeBingX({ equity: 10_000, prices: { "BIRB-USDT": 100, "IDOL-USDT": 2, "BTC-USDT": 60000, "ZZZ-USDT": 100, "YYY-USDT": 100, "AAA-USDT": 100, "CCC-USDT": 100, "RECON-USDT": 100, "MOG-USDT": 0.0000005 } });
 let host = "";
 const sent: string[] = [];
 let strategy = resolveStrategy({ strategy: "take5" });
@@ -452,6 +454,79 @@ test("a reconcile pass asks BingX for open orders once for all symbols (not once
   const asked = fake.calls.slice(before).filter((c) => c.path === "/openApi/swap/v2/trade/openOrders");
   assert.equal(asked.length, 1, JSON.stringify(asked));
   assert.equal(asked[0]!.params.symbol, undefined);
+});
+
+test("source-sync failures and unsettled trades never report a match; three fresh clean passes confirm recovery once", async (t) => {
+  const reconciliationFake = createFakeBingX({ equity: 10_000, prices: { "RECON-USDT": 100 } });
+  const reconciliationHost = await reconciliationFake.start();
+  t.after(async () => { await reconciliationFake.stop(); });
+  let reconciliationNow = Date.now();
+  const sourceStatus: Record<"cab" | "nihilist", SourceSyncStatus> = {
+    cab: { at: null, ok: null, error: null },
+    nihilist: { at: null, ok: null, error: null },
+  };
+  const reconciler = createExecutor({
+    loadAccounts: async () => [account()],
+    entryAllowed: async () => true,
+    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret, host: reconciliationHost }),
+    send: async (text) => { sent.push(text); },
+    sourceSyncStatus: (source) => sourceStatus[source as "cab" | "nihilist"],
+    now: () => reconciliationNow,
+  });
+  const signalId = 20001;
+  reconciliationFake.setPrice("RECON-USDT", 100);
+  await reconciler.onSignal(sig(signalId, "RECONUSDT", 91));
+  sent.length = 0;
+  const hasMatchNotice = () => sent.some((text) => text.includes("все позиции совпадают"));
+  const reconcileWith = async (
+    read: () => Promise<Array<{ sourceSignalId: string; action: string; stop: number | null }>>,
+    expectedError: RegExp,
+  ) => {
+    await assert.rejects(
+      syncSource(reconciler, "cab", {
+        read: async () => read(),
+        status: sourceStatus,
+        now: () => reconciliationNow,
+      }),
+      expectedError,
+    );
+    assert.equal(sourceStatus.cab.ok, false);
+    await reconciler.reconcileAll();
+    assert.equal(hasMatchNotice(), false, "an unconfirmed source sync must not produce a match notice");
+  };
+
+  await reconcileWith(async () => { throw new Error("timeout"); }, /timeout/);
+  await reconcileWith(
+    async () => [{ sourceSignalId: `cab-signal-${signalId}`, action: "future_action", stop: null }],
+    /unrecognized action/,
+  );
+  await reconcileWith(async () => [], /omitted 1 active signal/);
+
+  await pool.query("UPDATE ex_trades SET status = 'closing' WHERE source_signal_id = $1", [`cab-signal-${signalId}`]);
+  await syncSource(reconciler, "cab", {
+    read: async () => [{ sourceSignalId: `cab-signal-${signalId}`, action: "active", stop: null }],
+    status: sourceStatus,
+    now: () => reconciliationNow,
+  });
+  await reconciler.reconcileAll();
+  assert.equal(hasMatchNotice(), false, "a trade still in closing must not produce a match notice");
+
+  await pool.query("UPDATE ex_trades SET status = 'open' WHERE source_signal_id = $1", [`cab-signal-${signalId}`]);
+  for (let pass = 0; pass < 3; pass++) {
+    reconciliationNow += 15_001;
+    await syncSource(reconciler, "cab", {
+      read: async () => [{ sourceSignalId: `cab-signal-${signalId}`, action: "active", stop: null }],
+      status: sourceStatus,
+      now: () => reconciliationNow,
+    });
+    await reconciler.reconcileAll();
+    assert.equal(sent.filter((text) => text.includes("все позиции совпадают")).length, pass === 2 ? 1 : 0);
+  }
+  await reconciler.reconcileAll();
+  assert.equal(sent.filter((text) => text.includes("все позиции совпадают")).length, 1, "a matched account is notified only once");
+
+  reconciliationFake.setPrice("RECON-USDT", 90);
+  await reconciler.reconcileAll();
 });
 
 test("a burst of signals asks BingX for open orders once (one shared request), and accounts on one key share the rate block", async () => {
