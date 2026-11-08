@@ -26,3 +26,9 @@ Source-side cancellations are important and must not be dropped while a trade is
 **Why:** The owner emphasized that positions can be cancelled and must be reconciled, with a clear closure notice and removal from CAB «Открытые».
 
 **How to apply:** Keep source position sync active for all active trade states. For unresolved entries, record the pending source close and let the exchange reconciler resolve it; only notify closure after the ledger row is marked closed.
+
+For owner match notices, validate source sync for every source with an active trade across owner REAL/VST, not only the account whose exchange snapshot is being checked. Invalidate the previous source-sync result when a new poll starts. Treat `review` plus `sourceStatus: cancelled` as an explicit cancellation; do not report a clean source sync until the corresponding owner ledger rows are terminal. Keep positive notice wording scoped to the account checked.
+
+**Why:** On 2026-11-08, the VST account reported a match while it had no open trades, even though an Anime trade remained open in the REAL ledger. The same period had CAB cancellation/reclassification review errors.
+
+**How to apply:** Before sending a positive owner notice, check the current source-sync state across both owner accounts and ensure pending cancellations have been applied and confirmed. Never treat an empty account's exchange match as proof that another account's source positions are synchronized.

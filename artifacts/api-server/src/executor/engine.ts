@@ -161,7 +161,7 @@ export function createExecutor(deps: {
           if (state === "matched") {
             const lastMatchedNoticeAt = Date.parse(String(prior.lastMatchedNoticeAt ?? ""));
             if (!Number.isFinite(lastMatchedNoticeAt) || now() - lastMatchedNoticeAt >= RECONCILE_MATCH_NOTICE_COOLDOWN_MS) {
-              notice = `${rt.acct.label} · Сверка подтверждена: все позиции совпадают.`;
+              notice = `${rt.acct.label} · Сверка подтверждена: позиции этого счёта совпадают с BingX; синхронизация источников подтверждена.`;
               prior.lastMatchedNoticeAt = new Date(now()).toISOString();
             }
           }
@@ -1129,14 +1129,14 @@ export function createExecutor(deps: {
   }
 
   /** Source position sync (backup for a lost command): close what the source closed, follow a raised stop. */
-  async function onSourceState(states: Array<{ sourceSignalId: string; action: string; stop: number | null }>): Promise<void> {
+  async function onSourceState(states: Array<{ sourceSignalId: string; action: string; status?: string; stop: number | null }>): Promise<void> {
     const map = new Map(states.map((s) => [s.sourceSignalId, s]));
     for (const rt of runtimes.values()) {
       const trades = await activeTrades(rt.acct.id);
       for (const t of trades) {
         const s = map.get(t.source_signal_id);
         if (!s) continue;
-        const actionKind = sourceActionKind(s.action);
+        const actionKind = sourceActionKind(s.action, s.status);
         if (actionKind === "review" || (ownMgmt(t) && actionKind !== "close")) continue;
         await withLock(rt, t.symbol, async () => {
           const cur = await tradeById(t.id);
@@ -1162,8 +1162,19 @@ export function createExecutor(deps: {
 
   async function sourceSyncIssues(rt: Runtime): Promise<ReconcileIssue[]> {
     if (!deps.sourceSyncStatus) return [];
-    const trades = await activeTrades(rt.acct.id);
-    const sources = [...new Set(trades.map((trade) => trade.source))];
+    const activeStatuses = ["opening", "open", "closing", "unknown"];
+    const activeSources = rt.acct.id.startsWith("owner-")
+      ? await pool.query<{ source: string }>(
+        `SELECT DISTINCT source FROM ex_trades
+         WHERE account_id LIKE 'owner-%' AND status = ANY($1::text[]) ORDER BY source`,
+        [activeStatuses],
+      )
+      : await pool.query<{ source: string }>(
+        `SELECT DISTINCT source FROM ex_trades
+         WHERE account_id = $1 AND status = ANY($2::text[]) ORDER BY source`,
+        [rt.acct.id, activeStatuses],
+      );
+    const sources = activeSources.rows.map((row) => row.source);
     const issues: ReconcileIssue[] = [];
     for (const source of sources) {
       const status = deps.sourceSyncStatus(source);

@@ -36,7 +36,7 @@ export function executorRequestHandler(req: IncomingMessage, res: ServerResponse
   void handler(req, res);
 }
 
-export type SourceState = { sourceSignalId: string; action: string; stop: number | null };
+export type SourceState = { sourceSignalId: string; action: string; status?: string; stop: number | null };
 export type SyncSource = "cab" | "nihilist";
 
 /** Where each source's position sync lives and its token. Nihilist's address: NIHILIST_POSITION_SYNC_URL. */
@@ -79,7 +79,12 @@ export async function readSourceSync(source: SyncSource, afterId = 0, fetchImpl:
         const v = Number(p.sourceStopLossPrice);
         stop = Number.isFinite(v) && v > 0 ? v : null;
       }
-      out.push({ sourceSignalId: String(p.sourceSignalId), action: String(p.sourceAction), stop });
+      out.push({
+        sourceSignalId: String(p.sourceSignalId),
+        action: String(p.sourceAction),
+        ...(typeof p.sourceStatus === "string" ? { status: p.sourceStatus } : {}),
+        stop,
+      });
     }
     after = body.nextAfterId ?? null;
   }
@@ -99,6 +104,7 @@ export async function syncSource(
   const read = options.read ?? readSourceSync;
   const status = options.status ?? syncState as Record<SyncSource, SourceSyncStatus>;
   const now = options.now ?? Date.now;
+  status[source] = { at: now(), ok: false, error: "source position sync in progress" };
   try {
     // Only while there is an active trade of this source; start just before the oldest one.
     const r = await pool.query<{ source_signal_id: string }>(
@@ -113,11 +119,27 @@ export async function syncSource(
     await ex.onSourceState(states);
     const missing = missingSourceSignals(r.rows.map((row) => row.source_signal_id), states.map((state) => state.sourceSignalId));
     if (missing.length) throw new Error(`${source} position sync omitted ${missing.length} active signal(s)`);
-    if (states.some((state) => sourceActionKind(state.action) === "review")) {
+    if (states.some((state) => sourceActionKind(state.action, state.status) === "review")) {
       throw new Error(`${source} has a cancellation/reclassification requiring review`);
     }
-    if (states.some((state) => sourceActionKind(state.action) === "unknown")) {
+    if (states.some((state) => sourceActionKind(state.action, state.status) === "unknown")) {
       throw new Error(`${source} position sync returned an unrecognized action`);
+    }
+    const cancelledIds = states
+      .filter((state) => sourceActionKind(state.action, state.status) === "close")
+      .map((state) => state.sourceSignalId);
+    if (cancelledIds.length) {
+      const unresolved = await pool.query<{ source_signal_id: string; status: string }>(
+        `SELECT source_signal_id, status FROM ex_trades
+         WHERE source = $1 AND source_signal_id = ANY($2::text[])
+           AND status IN ('opening', 'open', 'closing', 'unknown')
+         ORDER BY id`,
+        [source, cancelledIds],
+      );
+      if (unresolved.rowCount) {
+        const ids = [...new Set(unresolved.rows.map((row) => row.source_signal_id))].join(", ");
+        throw new Error(`${source} cancellation remains unresolved for ${ids}`);
+      }
     }
     status[source] = { at: now(), ok: true, error: null };
     return states.length;

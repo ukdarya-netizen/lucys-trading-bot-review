@@ -9,6 +9,9 @@ test("explicit source cancellations close; review-only actions do not", () => {
   for (const action of ["position_review", "reclassified", "review"]) {
     assert.equal(sourceActionKind(action), "review", action);
   }
+  assert.equal(sourceActionKind("review", "cancelled"), "close");
+  assert.equal(sourceActionKind("position_review", "canceled"), "close");
+  assert.equal(sourceActionKind("review", "reclassified"), "review");
   assert.equal(sourceActionKind("hold"), "hold");
   assert.equal(sourceActionKind(""), "unknown");
   assert.equal(sourceActionKind("new_action"), "unknown");

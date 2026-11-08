@@ -30,8 +30,10 @@ const SOURCE_HOLD_ACTIONS = new Set([
   "update_stop_loss",
 ]);
 
-export function sourceActionKind(action: string): "close" | "review" | "hold" | "unknown" {
+export function sourceActionKind(action: string, sourceStatus?: string): "close" | "review" | "hold" | "unknown" {
   const normalized = action.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const normalizedStatus = sourceStatus?.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (normalizedStatus === "cancelled" || normalizedStatus === "canceled") return "close";
   if (SOURCE_CANCEL_ACTIONS.has(normalized)) return "close";
   if (SOURCE_REVIEW_ACTIONS.has(normalized)) return "review";
   if (SOURCE_HOLD_ACTIONS.has(normalized)) return "hold";
