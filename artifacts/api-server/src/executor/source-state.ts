@@ -6,6 +6,7 @@ export type SourceSyncStatus = {
 
 const SOURCE_CANCEL_ACTIONS = new Set([
   "close",
+  "reclassified",
   "cancel",
   "cancelled",
   "canceled",
@@ -16,7 +17,6 @@ const SOURCE_CANCEL_ACTIONS = new Set([
 const SOURCE_REVIEW_ACTIONS = new Set([
   "position_review",
   "review",
-  "reclassified",
 ]);
 
 const SOURCE_HOLD_ACTIONS = new Set([
@@ -30,10 +30,11 @@ const SOURCE_HOLD_ACTIONS = new Set([
   "update_stop_loss",
 ]);
 
-export function sourceActionKind(action: string, sourceStatus?: string): "close" | "review" | "hold" | "unknown" {
+export function sourceActionKind(action: string, sourceStatus?: string | null): "close" | "review" | "hold" | "unknown" {
   const normalized = action.trim().toLowerCase().replace(/[\s-]+/g, "_");
   const normalizedStatus = sourceStatus?.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  if (normalizedStatus === "cancelled" || normalizedStatus === "canceled") return "close";
+  // Owner 2026-11-09: a reclassified (neutrally closed) signal closes the position like a cancelled one.
+  if (normalizedStatus === "cancelled" || normalizedStatus === "canceled" || normalizedStatus === "reclassified") return "close";
   if (SOURCE_CANCEL_ACTIONS.has(normalized)) return "close";
   if (SOURCE_REVIEW_ACTIONS.has(normalized)) return "review";
   if (SOURCE_HOLD_ACTIONS.has(normalized)) return "hold";
