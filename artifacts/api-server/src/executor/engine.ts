@@ -41,8 +41,9 @@ export type SignalIn = {
   maxHoldH?: number | null;
 };
 export type CommandIn = {
-  commandId: string; sourceSignalId: string; symbol: string; type: "close" | "move_stop" | "cancel_entry";
+  commandId: string; sourceSignalId: string; symbol: string; type: "close" | "move_stop" | "cancel_entry" | "position_review";
   seq: number | null; at: number; reason: string; stopPrice: number | null; fraction: number | null;
+  sourceAction?: string | null; trackerStatus?: string | null;
 };
 
 type Runtime = { acct: Account; ex: BingX; locks: Map<string, Promise<unknown>>; hedge?: boolean };
