@@ -9,9 +9,9 @@ The owner authorized market-closing a BingX position that has no active bot trad
 
 **How to apply:** Restrict automatic exchange writes to published owner REAL/VST. Recheck the active ledger and current exchange position before every market order. After closure, verify absence before canceling matching protective orders. Keep normal trade management intact; do not close tracked trades because of unrelated errors.
 
-Do not send Telegram warnings for transient reconciliation read failures; keep them in health state and logs while retrying. Send “all positions match” only after three clean passes, at most once per account per 10 minutes. Serialize Telegram outbox delivery across production instances with a database-level lock. Close notices remain tied to confirmed exchange absence.
+Do not send Telegram warnings for transient reconciliation read failures; keep them in health state and logs while retrying. Never send “all positions match” or source-sync-confirmed Telegram notices. Send reconciliation notices only when reconciliation actually changed a position (closed, cancelled, or adopted); leave other trade messages unchanged. Serialize Telegram outbox delivery across production instances with a database-level lock. Close notices remain tied to confirmed exchange absence.
 
-**Why:** BingX failures were flapping and the owner objected to repeated notices. Production showed one outbox row for some messages that appeared twice in Telegram, while autoscale may run multiple senders.
+**Why:** The owner explicitly prohibited clean-match notices entirely and requested reconciliation messages only for actual changes. Earlier BingX failures were flapping, and duplicate Telegram delivery was also observed.
 
 **How to apply:** Keep transient failures visible in health state and logs, not repeated chat alerts; the VST per-position read-error category is log-only. Keep close and critical trade-operation notices. Prevent multiple workers from sending the same queued Telegram message concurrently. Treat BingX `109429` as an endpoint rate limit and honor its retry-after time before retrying protective orders.
 
@@ -27,8 +27,8 @@ Source-side cancellations are important and must not be dropped while a trade is
 
 **How to apply:** Keep source position sync active for all active trade states. For unresolved entries, record the pending source close and let the exchange reconciler resolve it; only notify closure after the ledger row is marked closed.
 
-For owner match notices, validate source sync for every source with an active trade across owner REAL/VST, not only the account whose exchange snapshot is being checked. Invalidate the previous source-sync result when a new poll starts. Treat `review` plus `sourceStatus: cancelled` as an explicit cancellation; do not report a clean source sync until the corresponding owner ledger rows are terminal. Keep positive notice wording scoped to the account checked.
+For owner reconciliation health state, validate source sync for every source with an active trade across owner REAL/VST, not only the account whose exchange snapshot is being checked. Invalidate the previous source-sync result when a new poll starts. Treat `review` plus `sourceStatus: cancelled` as an explicit cancellation; do not report a clean source sync until the corresponding owner ledger rows are terminal. Do not send a positive Telegram notice.
 
 **Why:** On 2026-11-08, the VST account reported a match while it had no open trades, even though an Anime trade remained open in the REAL ledger. The same period had CAB cancellation/reclassification review errors.
 
-**How to apply:** Before sending a positive owner notice, check the current source-sync state across both owner accounts and ensure pending cancellations have been applied and confirmed. Never treat an empty account's exchange match as proof that another account's source positions are synchronized.
+**How to apply:** For reconciliation health, check the current source-sync state across both owner accounts and ensure pending cancellations have been applied and confirmed. Never treat an empty account's exchange match as proof that another account's source positions are synchronized.

@@ -97,7 +97,6 @@ export function createExecutor(deps: {
   const ORPHAN_CLOSE_RETRY_MS = 60_000;
   const ORPHAN_CLOSE_MAX_ATTEMPTS_PER_HOUR = 3;
   const IDLE_POSITION_AUDIT_MS = 60_000;
-  const RECONCILE_MATCH_NOTICE_COOLDOWN_MS = 10 * 60_000;
 
   async function refreshAccounts(): Promise<Runtime[]> {
     const list = await deps.loadAccounts();
@@ -126,7 +125,6 @@ export function createExecutor(deps: {
   const say = (text: string) => deps.send(text).catch(() => undefined);
   async function reportReconcileIssues(rt: Runtime, issues: ReconcileIssue[]): Promise<void> {
     const accountId = rt.acct.id;
-    let notice: string | null = null;
     const hasIssues = issues.length > 0;
     try {
       const client = await pool.connect();
@@ -162,13 +160,6 @@ export function createExecutor(deps: {
           }
           cleanStreak = priorState === "recovering" ? Number(prior.cleanStreak ?? 0) + 1 : 1;
           state = cleanStreak >= ORPHAN_CONFIRMATIONS ? "matched" : "recovering";
-          if (state === "matched") {
-            const lastMatchedNoticeAt = Date.parse(String(prior.lastMatchedNoticeAt ?? ""));
-            if (!Number.isFinite(lastMatchedNoticeAt) || now() - lastMatchedNoticeAt >= RECONCILE_MATCH_NOTICE_COOLDOWN_MS) {
-              notice = `${rt.acct.label} · Сверка подтверждена: позиции этого счёта совпадают с BingX; синхронизация источников подтверждена.`;
-              prior.lastMatchedNoticeAt = new Date(now()).toISOString();
-            }
-          }
         }
 
         await client.query(
@@ -194,7 +185,6 @@ export function createExecutor(deps: {
       log("executor: reconcile notification state failed", e);
       return;
     }
-    if (notice) await say(notice);
   }
 
   function resetOrphanObservations(accountId: string): void {
