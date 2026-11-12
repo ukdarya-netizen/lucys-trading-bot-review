@@ -42,7 +42,7 @@ export async function saveTradingControl(target: ControlTarget, enabled: boolean
 const botControlKey = (bot: Bot) => `__control_owner_${bot}__`;
 export async function getOwnerBotControl(bot: Bot): Promise<{ enabled: boolean; startedAt: number; saved: boolean }> {
   const r = await pool.query<{ source: string; enabled: boolean; updated_at: Date }>(
-    "SELECT source, enabled, updated_at FROM ex_source_settings WHERE source = ANY($1::text[])", [[botControlKey(bot), bot]]);
+    "SELECT source, enabled, updated_at FROM ex_source_settings WHERE source = ANY($1::text[]) AND source NOT LIKE 'nihilist_sides:%'", [[botControlKey(bot), bot]]);
   const own = r.rows.find((x) => x.source === botControlKey(bot));
   if (own) return { enabled: own.enabled, startedAt: own.enabled ? new Date(own.updated_at).getTime() : 0, saved: true };
   const global = await getTradingControl("owner");

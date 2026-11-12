@@ -14,3 +14,15 @@ Do not add columns or change the schema for these settings. Use an existing JSON
 **Why:** The user explicitly chose storage without production schema changes instead of adding columns via Publish.
 
 **How to apply:** Preserve this storage constraint when extending the Nihilist side/strategy preferences; do not introduce startup DDL or db push for them.
+
+Invalid saved side preferences must fall back to the legacy strategy on both sides, with a warning, rather than stop Nihilist entries.
+
+**Why:** The user explicitly chose backward-compatible trading over blocking all signals when JSON is corrupted or a strategy is removed.
+
+**How to apply:** Treat invalid preferences as a whole, not as independent valid fragments. Do not turn database outages into successful reads.
+
+Reuse the canonical strategy descriptions; never infer trading rules from strategy identifiers.
+
+**Why:** The user noted that a strategy identifier can represent partial exits or other rules, not just a full fixed take.
+
+**How to apply:** Keep cabinet text tied to the shared descriptions when adding or revising strategies.

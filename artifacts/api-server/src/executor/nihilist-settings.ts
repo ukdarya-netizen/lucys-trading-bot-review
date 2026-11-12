@@ -1,6 +1,7 @@
 import { pool } from "@workspace/db";
 import { nihilistStrategies, nihilistStrategy } from "./plan";
 import { getSourceSettings } from "./store";
+import { logger } from "../lib/logger";
 
 export type NihilistSettings = {
   sides: "both" | "long" | "short";
@@ -28,10 +29,16 @@ export async function getNihilistSettings(accountKey: string, legacyStrategy?: s
   const result = await pool.query<{ strategy: string }>(
     "SELECT strategy FROM ex_source_settings WHERE source = $1", [nihilistSettingsKey(accountKey)],
   );
-  if (!result.rows.length) return { sides: "both", longStrategy: fallback, shortStrategy: fallback };
-  const settings: unknown = JSON.parse(result.rows[0]!.strategy);
-  if (!validNihilistSettings(settings)) throw new Error(`Invalid Nihilist settings: ${nihilistSettingsKey(accountKey)}`);
-  return settings;
+  const defaults: NihilistSettings = { sides: "both", longStrategy: fallback, shortStrategy: fallback };
+  if (!result.rows.length) return defaults;
+  try {
+    const settings: unknown = JSON.parse(result.rows[0]!.strategy);
+    if (validNihilistSettings(settings)) return settings;
+  } catch {
+    // Malformed JSON uses the same legacy defaults as an unknown strategy.
+  }
+  logger.warn({ accountKey }, "Invalid saved Nihilist settings; using legacy strategy and both sides");
+  return defaults;
 }
 
 export async function saveNihilistSideSettings(accountKey: string, value: NihilistSettings): Promise<NihilistSettings> {

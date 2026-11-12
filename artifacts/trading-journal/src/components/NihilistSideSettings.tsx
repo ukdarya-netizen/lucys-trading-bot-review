@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api, ApiFailure } from "@/lib/subscriber-api";
 import { BOT_BRAND_NAMES } from "@/components/BotBrand";
-import { StrategyCard, StrategySection } from "@/components/StrategyCard";
+import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
 
 export type NihilistSettings = {
   sides: "both" | "long" | "short";
@@ -59,9 +59,7 @@ export function NihilistSideSettings({ saved, strategies, savePath, onSaved, ext
             <div className="grid gap-3 sm:grid-cols-2">
               {strategies.map((strategy, i) => (
                 <StrategyCard key={strategy.id} index={i + 1} label={strategy.label}
-                  description={strategy.id === "source"
-                    ? "Стоп — от источника. При прибыли +5% стоп переносится на вход; с +15% следует за пиком прибыли с отступом 10 п.п."
-                    : `Вся позиция закрывается при прибыли +${strategy.id.replace("take", "")}% от входа. До этого действует исходный стоп источника.`}
+                  description={NIHILIST_DESCRIPTIONS[strategy.id]}
                   saved={saved[field] === strategy.id} active={saved[field] === strategy.id} disabled={save.isPending}
                   onClick={() => { if (saved[field] !== strategy.id) save.mutate({ ...saved, [field]: strategy.id }); }}>
                   {extra?.(strategy.id, side)}

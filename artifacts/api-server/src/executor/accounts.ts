@@ -76,7 +76,7 @@ export async function ownerBotModes(row: OwnerAccountRow | null): Promise<Record
   const out: Record<Bot, OwnerMode> = { cab: fallback, nihilist: fallback };
   try {
     const r = await pool.query<{ source: string; strategy: string }>(
-      "SELECT source, strategy FROM ex_source_settings WHERE source = ANY($1::text[])", [BOTS.map(botAccountKey)]);
+      "SELECT source, strategy FROM ex_source_settings WHERE source = ANY($1::text[]) AND source NOT LIKE 'nihilist_sides:%'", [BOTS.map(botAccountKey)]);
     for (const bot of BOTS) {
       const v = r.rows.find((x) => x.source === botAccountKey(bot))?.strategy;
       if (isMode(v)) out[bot] = v;
