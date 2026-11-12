@@ -300,15 +300,26 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     // A coin missing from a list older than a minute: reload once (a new listing is not «no such contract»).
     const stale = !contracts || now() - contractsAt > 3_600_000 || (!contracts.has(exSymbol(symbol)) && now() - contractsAt > 60_000);
     if (stale) {
-      const data = await call(p, "GET", "/openApi/swap/v2/quote/contracts", {}, false);
-      const m = new Map<string, Contract>();
-      for (const r of Array.isArray(data) ? data : []) {
-        m.set(r.symbol, {
-          symbol: r.symbol, quantityPrecision: Number(r.quantityPrecision), pricePrecision: Number(r.pricePrecision),
-          minQty: num(r.tradeMinQuantity) || 0, minNotional: num(r.tradeMinUSDT) || 0,
-        });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const data = await call(p, "GET", "/openApi/swap/v2/quote/contracts", {}, false);
+          if (!Array.isArray(data) || data.length === 0) {
+            throw new BingXError("GET /openApi/swap/v2/quote/contracts: empty or invalid contract list", null, "network");
+          }
+          const m = new Map<string, Contract>();
+          for (const r of data) {
+            m.set(r.symbol, {
+              symbol: r.symbol, quantityPrecision: Number(r.quantityPrecision), pricePrecision: Number(r.pricePrecision),
+              minQty: num(r.tradeMinQuantity) || 0, minNotional: num(r.tradeMinUSDT) || 0,
+            });
+          }
+          contracts = m; contractsAt = now();
+          break;
+        } catch (e) {
+          if (attempt < 2) await sleep(1_000);
+          else if (!contracts) throw e;
+        }
       }
-      contracts = m; contractsAt = now();
     }
     const c = contracts?.get(exSymbol(symbol));
     if (!c) throw new BingXError(`${symbol}: no such contract`, null, "exchange");
