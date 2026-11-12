@@ -2,7 +2,7 @@
 // bot (as the subscriber cabinet): open trades on/off, trade size, how trades are led, Bitcoin.
 // «CAB и Нигилист» only shows the strategies' results. Which bots subscribers may choose — on «Подписчики».
 import { useEffect, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiFailure } from "@/lib/subscriber-api";
@@ -10,7 +10,7 @@ import { LoadingOrError, useExecutor, type Status } from "@/components/executor-
 import { InboxLine } from "@/components/SourceSettings";
 import { BtcCard, defaultBtc } from "@/components/BtcCard";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
-import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
+import { NihilistSideSettings } from "@/components/NihilistSideSettings";
 import { SizeInput, marginOf, num } from "@/components/form-bits";
 import { BotBrand, BOT_BRAND_NAMES, type BotSource } from "@/components/BotBrand";
 
@@ -239,25 +239,15 @@ function BotTrading({ source, d, info, onSaved }: { source: Source; d: Status; i
 
 /** Nihilist: how its trades are led (saves on click). */
 function NihilistStrategyChoice({ d, onSaved }: { d: Status; onSaved: () => void }) {
-  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
-  const pick = useMutation({
-    mutationFn: (strategy: string) => api("/journal/executor/source-settings/nihilist", { method: "POST", body: { strategy } }),
-    onSuccess: () => { setMsg({ text: "Сохранено. Действует для новых сделок; открытые закрываются по своей стратегии.", bad: false }); onSaved(); },
-    onError: (e) => setMsg({ text: e instanceof ApiFailure ? e.message : "Не удалось сохранить", bad: true }),
-  });
-  const current = d.nihilist.settings.strategy;
-  const strategies = d.nihilist.strategies;
+  const client = useQueryClient();
   return (
-    <StrategySection title={`Как вести сделки ${NAME.nihilist}`} current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {strategies.map((st, i) => (
-          <StrategyCard key={st.id} index={i + 1} label={st.label} description={NIHILIST_DESCRIPTIONS[st.id]}
-            saved={current === st.id} active={current === st.id} disabled={pick.isPending}
-            onClick={() => { if (current !== st.id) pick.mutate(st.id); }} />
-        ))}
-      </div>
-      <p className="text-xs text-muted-foreground">Если {NAME.nihilist} закрывает сделку по сроку, бот закрывает её при любой стратегии.</p>
-    </StrategySection>
+    <NihilistSideSettings saved={d.nihilist.sideSettings ?? {
+      sides: "both", longStrategy: d.nihilist.settings.strategy, shortStrategy: d.nihilist.settings.strategy,
+    }} strategies={d.nihilist.strategies} savePath="/journal/executor/nihilist-sides"
+      onSaved={(settings) => {
+        client.setQueryData<Status>(["executor-status"], (old) => old ? { ...old, nihilist: { ...old.nihilist, sideSettings: settings } } : old);
+        onSaved();
+      }} />
   );
 }
 

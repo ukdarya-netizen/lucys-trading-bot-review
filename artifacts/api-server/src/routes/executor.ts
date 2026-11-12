@@ -9,6 +9,8 @@ import {
   UpdateExecutorTradingControlResponse,
 } from "@workspace/api-zod";
 import { CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingControl } from "../executor/trading-controls";
+import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
+import { telegramSender } from "../executor/telegram";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
 const router: IRouter = Router();
@@ -97,6 +99,24 @@ router.get("/journal/executor/trades/:id", requireJournalSession, requireJournal
   const out = await executorTradeEvents(id);
   if (!out) { res.status(404).json({ error: "not_found" }); return; }
   res.json(out);
+});
+router.get("/journal/executor/nihilist-sides", requireJournalSession, requireJournalOwner, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ settings: await getNihilistSettings("owner") });
+});
+router.post("/journal/executor/nihilist-sides", requireJournalSession, requireJournalOwner, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!validNihilistSettings(req.body)) {
+    res.status(422).json({ error: { code: "invalid_nihilist_settings", message: "Выберите стороны и стратегии Нигилиста" } });
+    return;
+  }
+  const previous = await getNihilistSettings("owner");
+  const settings = await saveNihilistSideSettings("owner", req.body);
+  if (previous.sides !== settings.sides || previous.longStrategy !== settings.longStrategy || previous.shortStrategy !== settings.shortStrategy) {
+    await telegramSender(`Кабинет владельца · Nihilyst Crypto Trading\n${describeNihilistSettings(settings)}`)
+      .catch(() => req.log.warn("Nihilist cabinet notice failed"));
+  }
+  res.json({ settings });
 });
 router.post("/journal/executor/nihilist-settings", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");

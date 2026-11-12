@@ -18,6 +18,7 @@ import { closeReasonText, isCancelReason } from "./texts";
 import { createIntakeHandler } from "./intake";
 import { BTC_MAX_LEVERAGE, ensureExecutorTables, getBtcSettings, getSourceSettings, saveSourceSettings, type SourceSettings } from "./store";
 import { nihilistStrategies, nihilistStrategy } from "./plan";
+import { getNihilistSettings } from "./nihilist-settings";
 import { missingSourceSignals, sourceActionKind, type SourceSyncStatus } from "./source-state";
 import { pumpTelegram, telegramOutboxStatus, telegramSender } from "./telegram";
 
@@ -295,7 +296,8 @@ export async function executorStatus(): Promise<unknown> {
     inbox: await inboxBySource(),
     telegram: await telegramOutboxStatus().catch(() => null),
     cab: { settings: await getSourceSettings("cab") },
-    nihilist: { settings: await getSourceSettings("nihilist"), strategies: nihilistStrategies().map(({ id, label }) => ({ id, label })) },
+    nihilist: { settings: await getSourceSettings("nihilist"), sideSettings: await getNihilistSettings("owner"),
+      strategies: nihilistStrategies().map(({ id, label }) => ({ id, label })) },
     btc: { settings: await getBtcSettings("owner"), maxLeverage: BTC_MAX_LEVERAGE },
     accounts: executor ? [...executor.runtimes.values()].map((r) => ({
       id: r.acct.id, label: r.acct.label, env: r.acct.env, strategy: r.acct.strategy.name, takePct: r.acct.strategy.takePct,

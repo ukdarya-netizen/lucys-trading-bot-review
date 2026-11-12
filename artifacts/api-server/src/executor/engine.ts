@@ -33,6 +33,7 @@ import { fmt, pct, type Sender } from "./telegram";
 import { cancelKey, closeLine, isCancelReason, resultLine, sourceCloseKey, stopCloseKey, stopKindFor, stopMoveLine, type StopKind } from "./texts";
 import { parseCommand } from "./intake";
 import { sourceActionKind, sourceSyncConfirmed, type SourceSyncStatus } from "./source-state";
+import { getNihilistSettings } from "./nihilist-settings";
 
 export type SignalIn = {
   sourceSignalId: string; source: string; symbol: string; side: Side; pattern: string | null;
@@ -71,6 +72,7 @@ export const REASON_TEXT: Record<string, string> = {
   source_disabled: "торговля по этому источнику выключена в настройках",
   account_paused: "новые входы по счёту остановлены в кабинете",
   btc_disabled: "торговля биткоином по этому источнику выключена в настройках",
+  side_disabled: "сторона отключена",
   one_way_mode: "на счёте BingX включён односторонний режим позиций, а нужен раздельный (Hedge) — переключите в настройках фьючерсов BingX",
   error: "ошибка",
 };
@@ -509,7 +511,8 @@ export function createExecutor(deps: {
     // A subscriber trades only the sources they chose, and only those the owner opened to subscribers.
     if (a.subscriberId !== null && (!a.sources.has(sig.source) || !src.subscribers)) return;
     const nh = sig.source === "nihilist" ? src : null;
-    const mgmt = nh ? nihilistStrategy(nh.strategy) : null;
+    const nhSettings = nh ? await getNihilistSettings(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`, nh.strategy) : null;
+    const mgmt = nhSettings ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy) : null;
     const t = await createTrade({
       account_id: a.id, source: sig.source, source_signal_id: sig.sourceSignalId, symbol: sig.symbol, side: sig.side,
       // Nihilist manages its own exits (break-even +5%, trailing from +15%, holding time) by commands:
@@ -520,6 +523,7 @@ export function createExecutor(deps: {
     });
     if (!t) return; // already handled
     try {
+      if (nhSettings && nhSettings.sides !== "both" && nhSettings.sides !== sig.side) return skip(rt, t, "side_disabled", false);
       // The owner's per-bot on/off is checked in entryAllowed (owner 2026-11-06); src.enabled is no longer a gate.
       if (now() - sig.releasedAt > SIGNAL_TTL_MS) return skip(rt, t, "stale");
       if (sig.source === "cab" && a.strategy.patterns && (!sig.pattern || !a.strategy.patterns.has(sig.pattern))) return skip(rt, t, "pattern_not_in_strategy", false);

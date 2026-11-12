@@ -9,6 +9,7 @@ import { InboxLine, type InboxInfo, type SourceSettingsValue } from "@/component
 import { Link } from "wouter";
 import { BotBrand, BOT_BRAND_NAMES } from "@/components/BotBrand";
 import type { ExecutorTradingControlState } from "@workspace/api-client-react";
+import type { NihilistSettings } from "@/components/NihilistSideSettings";
 
 export type Trade = {
   id: number; accountId: string; source: string; sourceName: string; sourceSignalId: string; symbol: string; side: "long" | "short";
@@ -26,7 +27,7 @@ export type Status = {
   inbox: Record<"cab" | "nihilist", InboxInfo>;
   telegram: { pending: number; oldestPendingAt: string | null; failed24h: number; lastError: string | null; lastErrorAt: string | null; lastSentAt: string | null } | null;
   cab: { settings: SourceSettingsValue };
-  nihilist: { settings: NhSettings; strategies: Array<{ id: string; label: string }> };
+  nihilist: { settings: NhSettings; sideSettings: NihilistSettings; strategies: Array<{ id: string; label: string }> };
   btc: { settings: BtcSettings[]; maxLeverage: number };
   accounts: Array<{ id: string; label: string; env: string; strategy: string; takePct: number | null; balance: { equity: number; available: number } | null }>;
   ownerAccount?: {

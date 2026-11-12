@@ -7,7 +7,8 @@ import { BTC_MAX_LEVERAGE, getBtcSettings, getSourceSettings, saveBtcSettings } 
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
 import { cabReport, nihilistCall } from "./executor";
-import { nihilistStrategy } from "../executor/plan";
+import { nihilistStrategies, nihilistStrategy } from "../executor/plan";
+import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 
 type SrcStat = { closed: number; pnl: number };
 async function executorStatsByAccount(): Promise<Map<string, { cab: SrcStat; nihilist: SrcStat; open: number }>> {
@@ -472,7 +473,22 @@ router.get("/me/sources", async (req, res) => {
   const row = await subscriberFor(req);
   const [cab, nh] = await Promise.all([getSourceSettings("cab"), getSourceSettings("nihilist")]);
   const m = nihilistStrategy(nh.strategy);
-  res.json({ chosen: String(row.trade_sources ?? "cab").split(",").filter(Boolean), available: { cab: cab.subscribers, nihilist: nh.subscribers }, nihilistStrategy: { id: m.id, label: m.label } });
+  res.json({ chosen: String(row.trade_sources ?? "cab").split(",").filter(Boolean), available: { cab: cab.subscribers, nihilist: nh.subscribers },
+    nihilistStrategy: { id: m.id, label: m.label },
+    nihilistSettings: await getNihilistSettings(`sub-${row.id}`, nh.strategy),
+    nihilistStrategies: nihilistStrategies().map(({ id, label }) => ({ id, label })) });
+});
+router.post("/me/nihilist-sides", async (req, res) => {
+  const row = await subscriberFor(req);
+  if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
+  if (!validNihilistSettings(req.body)) return refuse(res, 422, "invalid_nihilist_settings", "Выберите стороны и стратегии Нигилиста");
+  const key = `sub-${row.id}`;
+  const previous = await getNihilistSettings(key);
+  const settings = await saveNihilistSideSettings(key, req.body);
+  if (previous.sides !== settings.sides || previous.longStrategy !== settings.longStrategy || previous.shortStrategy !== settings.shortStrategy) {
+    notifyOwner(row, [`Nihilyst Crypto Trading: ${describeNihilistSettings(settings)}`]);
+  }
+  res.json({ settings });
 });
 router.post("/me/sources", async (req, res) => {
   const row = await subscriberFor(req);

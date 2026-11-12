@@ -7,7 +7,8 @@ import { BrandLockup } from "@/components/brand";
 import { BotBrand, BOT_BRAND_NAMES } from "@/components/BotBrand";
 import { StrategyPicker, type StrategyChoices } from "@/components/strategy-picker";
 import { BtcCard, defaultBtc, type BtcSettings } from "@/components/BtcCard";
-import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
+import { StrategySection } from "@/components/StrategyCard";
+import { NihilistSideSettings, type NihilistSettings, type NihilistStrategyChoice } from "@/components/NihilistSideSettings";
 import { formatPercent, formatUsdt, inPeriod, summarize, toneClass, closeReasonGroup } from "@/lib/performance";
 import {
   api, ApiFailure, positionSettingsText, runtimeText,
@@ -136,10 +137,15 @@ function KeyStep({ sub, keysConfigured, onChanged }: { sub: Subscription; keysCo
   );
 }
 
-type SourcesInfo = { chosen: string[]; available: { cab: boolean; nihilist: boolean }; nihilistStrategy: { id: string; label: string } };
+type SourcesInfo = {
+  chosen: string[]; available: { cab: boolean; nihilist: boolean };
+  nihilistStrategy: { id: string; label: string };
+  nihilistSettings: NihilistSettings; nihilistStrategies: NihilistStrategyChoice[];
+};
 
 /** How trades are led (owner 2026-11-03): one tab per chosen bot — its strategy and Bitcoin in its trades, same look as the owner's «Стратегии». */
 function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices: StrategyChoices; onChanged: () => void }) {
+  const client = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   // Owner 2026-11-06: the subscriber chooses by the numbers — each card shows what that way of leading
   // gave on the bot's real signals, at the subscriber's own size.
@@ -167,7 +173,7 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
   const sources = (["cab", "nihilist"] as const).filter((s) => sub.tradeSources.includes(s));
   const [tab, setTab] = useState<"cab" | "nihilist">(sources[0] ?? "cab");
   const active = sources.includes(tab) ? tab : sources[0] ?? "cab";
-  const info = useQuery({ queryKey: ["me-sources"], queryFn: () => api<SourcesInfo>("/me/sources") });
+  const info = useQuery({ queryKey: ["me-sources"], queryFn: () => api<SourcesInfo>("/me/sources"), refetchInterval: 15_000 });
   const btc = useQuery({ queryKey: ["me-btc"], queryFn: () => api<{ settings: BtcSettings[]; maxLeverage: number }>("/me/btc-settings") });
   const choose = useMutation({
     mutationFn: (choice: { strategy: string; patternExit?: string; patterns?: string[] }) =>
@@ -177,7 +183,6 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
   });
   const unit = sub.tradingAccount === "real" ? "USDT" : "VST";
   const ps = sub.positionSettings;
-  const nh = info.data?.nihilistStrategy ?? null;
   return (
     <Step n={4} title="Как вести сделки" done={Boolean(sub.strategyText) || !sub.tradeSources.includes("cab")}>
       {sources.length > 1 && (
@@ -216,27 +221,29 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
             {sub.tradingEnabled && <p className="text-xs text-muted-foreground">Стратегию можно сменить после остановки торговли.</p>}
           </StrategySection>
         ) : (
-          <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.nihilist}`} current={nh?.label ?? null}>
-            <p className="text-sm text-muted-foreground">Стратегию для сигналов {BOT_BRAND_NAMES.nihilist} выбирает владелец — она одна для всех.</p>
-            {nh && <div className="grid gap-3 sm:grid-cols-2">
-              <StrategyCard index={1} label={nh.label} description={NIHILIST_DESCRIPTIONS[nh.id]} saved active disabled>
-                {(() => {
+          info.data?.nihilistSettings ? <NihilistSideSettings saved={info.data.nihilistSettings}
+            strategies={info.data.nihilistStrategies} savePath="/me/nihilist-sides"
+            onSaved={(settings) => {
+              client.setQueryData<SourcesInfo>(["me-sources"], (old) => old ? { ...old, nihilistSettings: settings } : old);
+              void info.refetch(); onChanged();
+            }}
+            extra={(strategy, side) => {
                   const ds = nhRep.data?.report?.datasets?.find((x) => x.name === "live") ?? null;
                   const hist = nhRep.data?.report?.datasets?.find((x) => x.name === "history") ?? null;
-                  const line = (d: typeof ds, g: "long_filtered" | "short") => d?.groups?.[g]?.find((x) => x.id === nh.id)?.stats;
+                  const group = side === "long" ? "long_filtered" : "short";
+                  const line = (d: typeof ds) => d?.groups?.[group]?.find((x) => x.id === strategy)?.stats;
                   if (!ds && !hist) return null;
                   return (
                     <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
                       {ds && <><span className="block text-muted-foreground">Реальные сигналы {d8(ds.from)} — {d8(ds.to)}</span>
-                        <ResultLine name="Лонги" s={line(ds, "long_filtered")} m={m} /><ResultLine name="Шорты" s={line(ds, "short")} m={m} /></>}
+                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(ds)} m={m} /></>}
                       {hist && <><span className="block pt-1 text-muted-foreground">Бэктест {d8(hist.from)} — {d8(hist.to)}</span>
-                        <ResultLine name="Лонги" s={line(hist, "long_filtered")} m={m} /><ResultLine name="Шорты" s={line(hist, "short")} m={m} /></>}
+                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(hist)} m={m} /></>}
                     </span>
                   );
-                })()}
-              </StrategyCard>
-            </div>}
-          </StrategySection>
+            }} /> : <p role="status" className="text-sm text-muted-foreground">
+              {info.error ? `Не удалось загрузить настройки: ${(info.error as Error).message}` : "Загрузка настроек Нигилиста…"}
+            </p>
         )}
         {btc.data && (
           <BtcCard key={active} title={`Биткоин (BTC) · ${BOT_BRAND_NAMES[active]}`}
