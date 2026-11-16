@@ -19,14 +19,16 @@ gain owner access or imply that original subscriber records have been transferre
 Production identity migration, role mapping, database changes and API/trading
 activation still require their own approval.
 
-The user warns that starting the API in development with BingX keys present may
-start trading. Collecting credentials is not permission to start the dev API or tests.
+The user forbids development from making requests to BingX, CAB, Nihilist,
+Bitcoin MM, Telegram, or any other external site. Starting the development API
+with exchange credentials can also start trading.
 
-**Why:** The user explicitly identified development startup as a trading risk
-when preparing this project's secrets.
+**Why:** The user explicitly requires development to make no external requests
+and identified API startup as a trading risk.
 
-**How to apply:** Leave the trading API stopped when collecting or updating
-credentials. Do not use dev startup or test execution as a credential check.
+**How to apply:** Keep the API workflow stopped. Do not run the development API,
+tests, or another process that could trigger external requests. Do not use
+development startup as a credential or connectivity check.
 
 The owner approved showing the configured BingX account and its balance while
 trading remains disabled.
