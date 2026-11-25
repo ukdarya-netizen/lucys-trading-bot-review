@@ -12,11 +12,11 @@ import { createExecutor } from "./engine";
 import { createFakeBingX } from "./fake-bingx";
 import { syncSource } from "./index";
 import { parseCommand, parseSignal } from "./intake";
-import { resolveStrategy, topUpAmount } from "./plan";
+import { releaseAmount, resolveStrategy, topUpAmount } from "./plan";
 import { ensureExecutorTables } from "./store";
 import type { SourceSyncStatus } from "./source-state";
 
-const fake = createFakeBingX({ equity: 10_000, prices: { "BIRB-USDT": 100, "IDOL-USDT": 2, "BTC-USDT": 60000, "ZZZ-USDT": 100, "YYY-USDT": 100, "AAA-USDT": 100, "CCC-USDT": 100, "RECON-USDT": 100, "MOG-USDT": 0.0000005, "CNA-USDT": 100, "CNB-USDT": 100, "CNC-USDT": 100, "CND-USDT": 100, "MRG-USDT": 100, "PRV-USDT": 100, "PRW-USDT": 100 } });
+const fake = createFakeBingX({ equity: 10_000, prices: { "BIRB-USDT": 100, "IDOL-USDT": 2, "BTC-USDT": 60000, "ZZZ-USDT": 100, "YYY-USDT": 100, "AAA-USDT": 100, "CCC-USDT": 100, "RECON-USDT": 100, "MOG-USDT": 0.0000005, "CNA-USDT": 100, "CNB-USDT": 100, "CNC-USDT": 100, "CND-USDT": 100, "MRG-USDT": 100, "PRV-USDT": 100, "PRW-USDT": 100, "RLS-USDT": 100 } });
 let host = "";
 const sent: string[] = [];
 let strategy = resolveStrategy({ strategy: "take5" });
@@ -320,6 +320,54 @@ test("liquidation drifts to the stop while open (funding ate the margin): the re
   await ex.reconcileAll();
   assert.equal((await trade(41)).status, "closed");
   fake.setPrice("BIRB-USDT", 100);
+});
+
+test("owner 2026-11-25: the stop moved to break-even — the margin the bot added is taken back, once; liquidation stays beyond the stop", async () => {
+  fake.setPrice("RLS-USDT", 100);
+  await ex.onSignal(sig(43, "RLSUSDT", 91));
+  const t0 = await trade(43);
+  assert.equal(t0.status, "open", JSON.stringify(t0));
+  assert.ok(Number(t0.margin_added) > 0, "margin topped up for the 9% stop");
+  const marginBefore = Number(t0.margin);
+  // Still the first stop: nothing goes back.
+  await ex.reconcileAll();
+  assert.equal(Number((await trade(43)).margin_added), Number(t0.margin_added));
+  fake.setPrice("RLS-USDT", 103);
+  const cmd = parseCommand({ commandId: "c43", sourceSignalId: "cab-signal-43", symbol: "RLSUSDT", type: "move_stop", eventSeq: 1,
+    eventAt: new Date().toISOString(), reason: "breakeven", source: "CryptoAltBullet", stopPrice: String(Number(t0.entry_price) + 0.05) }, Date.now());
+  assert.ok(cmd.ok);
+  await ex.onCommand(cmd.value);
+  sent.length = 0;
+  await ex.reconcileAll();
+  const t1 = await trade(43);
+  assert.equal(t1.status, "open");
+  assert.equal(Number(t1.margin_added), 0, "all the added margin went back");
+  assert.ok(Number(t1.margin) < marginBefore, `margin ${t1.margin} < ${marginBefore}`);
+  assert.ok(fake.liq("RLS-USDT", "LONG")! < Number(t1.stop_price), "liquidation still beyond the break-even stop");
+  const reduce = fake.calls.filter((c) => c.path === "/openApi/swap/v2/trade/positionMargin" && String(c.params.type) === "2");
+  assert.equal(reduce.length, 1);
+  assert.match(sent.join("\n"), /Стоп уже в безубытке — долитая маржа выведена обратно: [\d.]+ VST/);
+  // The next pass neither takes back more nor tops it up again.
+  sent.length = 0;
+  const marginCalls = () => fake.calls.filter((c) => c.path === "/openApi/swap/v2/trade/positionMargin").length;
+  const callsBefore = marginCalls();
+  await ex.reconcileAll();
+  assert.equal(marginCalls(), callsBefore, "no margin added or taken on the next pass");
+  assert.equal(Number((await trade(43)).margin_added), 0);
+  assert.equal(sent.length, 0, sent.join("\n"));
+  fake.setPrice("RLS-USDT", 106);
+  await ex.reconcileAll();
+  assert.equal((await trade(43)).status, "closed");
+});
+
+test("release math: only what was added, and only while liquidation stays beyond the stop by twice the buffer", () => {
+  // 10 coins, stop at entry 100, liquidation 90: room (100 − 1 − 90) × 10 = 90 → all 5 added go back.
+  assert.equal(releaseAmount({ side: "long", qty: 10, stop: 100, liquidation: 90, entry: 100, added: 5, pricePrecision: 4 }), "5.00");
+  // Liquidation close to the stop: only part.
+  assert.equal(releaseAmount({ side: "long", qty: 10, stop: 100, liquidation: 98.8, entry: 100, added: 5, pricePrecision: 4 }), "2.00");
+  assert.equal(releaseAmount({ side: "short", qty: 10, stop: 100, liquidation: 101.2, entry: 100, added: 5, pricePrecision: 4 }), "2.00");
+  assert.equal(releaseAmount({ side: "long", qty: 10, stop: 100, liquidation: 99.5, entry: 100, added: 5, pricePrecision: 4 }), "0.00");
+  assert.equal(releaseAmount({ side: "long", qty: 10, stop: 100, liquidation: 90, entry: 100, added: 0, pricePrecision: 4 }), "0.00");
 });
 
 test("top-up math: liquidation of a 10x long at −9.5% vs a 9% stop needs margin; a 5% stop needs none", () => {

@@ -23,7 +23,7 @@ export default function TradePositions() {
         ))}</p>
       </div>
       <TradeTable rows={open} kind="open" empty="Открытых позиций нет." />
-      <p className="text-[11px] text-muted-foreground">Клик по строке — история сделки: вход, долив маржи, переносы стопа. Обновлено {dt(d.asOf)}, каждые 15 с.</p>
+      <p className="text-[11px] text-muted-foreground">Клик по строке — история сделки: вход, долив и вывод маржи, переносы стопа. Обновлено {dt(d.asOf)}, каждые 15 с.</p>
     </div>
   );
 }

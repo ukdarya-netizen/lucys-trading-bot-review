@@ -92,7 +92,7 @@ export const duration = (a: string | null, b: string | null) => {
 const EVENT_TEXT: Record<string, string> = {
   entry_filled: "Вход исполнен", opened: "Позиция открыта и защищена", adopted: "Позиция найдена на бирже и взята под контроль",
   entry_ambiguous: "Ответ биржи на вход потерян — ищу ордер", entry_error: "Ошибка входа — сверка с биржей",
-  stop_placed: "Стоп поставлен", stop_moved: "Стоп перенесён", margin_added: "Маржа долита",
+  stop_placed: "Стоп поставлен", stop_moved: "Стоп перенесён", margin_added: "Маржа долита", margin_released: "Долитая маржа выведена обратно (стоп в безубытке)", margin_release_failed: "BingX не дал вывести долитую маржу — повтор через час",
   close_sent: "Отправлено закрытие", command: "Команда источника", command_failed: "Команда источника не выполнена",
   closed: "Позиция закрыта", skipped: "Не открыта", failed: "Не открыта",
 };

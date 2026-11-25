@@ -124,6 +124,12 @@ export function createSimExchange(opts: { equity?: number; prices?: Record<strin
         const p = pos(sym!, q.positionSide as "LONG" | "SHORT");
         if (!p) return err(101400, "no position");
         const a = Number(q.amount);
+        if (String(q.type) === "2") {
+          // Reduce (owner 2026-11-25): never far below what the position needs at its leverage (fees aside).
+          if (p.margin - a < (0.9 * p.qty * p.avg) / levOf(p.symbol, p.side)) return err(101204, "cannot reduce margin");
+          p.margin -= a;
+          return ok({ amount: a });
+        }
         if (a > equity - usedMargin()) return err(101204, "insufficient margin");
         p.margin += a;
         return ok({ amount: a });
