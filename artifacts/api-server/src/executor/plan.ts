@@ -64,6 +64,26 @@ export function topUpAmount(p: {
   return ((Math.ceil(Math.max(required, p.minIncrease) * 100 - 1e-9) + 1) / 100).toFixed(2);
 }
 
+/**
+ * Owner 2026-11-25: how much of the ADDED margin can be taken back once the stop stands at or past the
+ * bot's own entry. Never more than was added; liquidation must stay beyond the stop by TWICE the top-up
+ * buffer (adding Δ moved liquidation by Δ / qty, taking it back moves it the other way) — the gap between
+ * the two buffers keeps the next pass from topping it up again. Returns "0.00" when nothing can go back.
+ */
+export function releaseAmount(p: {
+  side: Side; qty: number; stop: number; liquidation: number | null; entry: number; added: number; pricePrecision: number;
+}): string {
+  if (!(p.added > 0) || !(p.qty > 0)) return "0.00";
+  let room = Number.POSITIVE_INFINITY;
+  if (p.liquidation !== null) {
+    const buffer = 2 * Math.max(p.entry * LIQ_BUFFER, 10 ** -p.pricePrecision);
+    const gap = p.side === "long" ? p.stop - buffer - p.liquidation : p.liquidation - buffer - p.stop;
+    room = gap > 0 ? gap * p.qty : 0;
+  }
+  const amount = Math.floor(Math.min(p.added, room) * 100 + 1e-9) / 100;
+  return amount >= 0.01 ? amount.toFixed(2) : "0.00";
+}
+
 export function liquidationSafe(side: Side, liquidation: number | null, stop: number, entry: number): boolean {
   if (liquidation === null) return true; // BingX gives none = no liquidation risk on this size
   const buffer = entry * LIQ_BUFFER * 0.5; // after the top-up, accept half the planned buffer

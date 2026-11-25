@@ -504,8 +504,12 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
   async function addMargin(symbol: string, side: "LONG" | "SHORT", amount: string, p: Priority = "protect"): Promise<void> {
     await call(p, "POST", "/openApi/swap/v2/trade/positionMargin", { symbol: exSymbol(symbol), amount, type: 1, positionSide: side });
   }
+  /** Owner 2026-11-25: takes isolated margin back from the position (BingX type 2 = reduce). */
+  async function reduceMargin(symbol: string, side: "LONG" | "SHORT", amount: string, p: Priority = "protect"): Promise<void> {
+    await call(p, "POST", "/openApi/swap/v2/trade/positionMargin", { symbol: exSymbol(symbol), amount, type: 2, positionSide: side });
+  }
 
-  return { env: opts.env, stats, contract, resolveSymbol, ticker, balance, positions, ensureHedgeMode, ensureIsolated, maxPositionValue, placeOrder, queryOrder, openOrders, prefetchOpenOrders, cancelOrder, history, closedPositions, addMargin };
+  return { env: opts.env, stats, contract, resolveSymbol, ticker, balance, positions, ensureHedgeMode, ensureIsolated, maxPositionValue, placeOrder, queryOrder, openOrders, prefetchOpenOrders, cancelOrder, history, closedPositions, addMargin, reduceMargin };
 }
 
 export type BingX = ReturnType<typeof createBingX>;

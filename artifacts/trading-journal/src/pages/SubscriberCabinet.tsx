@@ -297,7 +297,7 @@ function SizeStep({ sub, choices, onChanged }: { sub: Subscription; choices: Pos
           </div>
           <p className={`text-xs ${valid ? "text-muted-foreground" : "text-destructive"}`}>{example}</p>
         </div>
-        <p className="text-xs text-muted-foreground">Плечо 10x и изолированная маржа — всегда. Если ликвидация оказывается раньше стопа, бот доливает маржу. У BTC своё плечо и размер — в шаге «Как вести сделки».</p>
+        <p className="text-xs text-muted-foreground">Плечо 10x и изолированная маржа — всегда. Если ликвидация оказывается раньше стопа, бот доливает маржу; когда стоп переносится в безубыток, долитое выводится обратно. У BTC своё плечо и размер — в шаге «Как вести сделки».</p>
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => { setMessage(null); save.mutate(); }}
             disabled={locked || !valid || !changed || save.isPending}

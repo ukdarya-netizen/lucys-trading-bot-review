@@ -124,7 +124,7 @@ export function BtcMmSettings({ saved, families, maxLeverage, savePath, onSaved,
               </label>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">Бот доливает маржу, чтобы ликвидация была дальше стопа. Добор не теряется: при стопе он возвращается вместе с остатком маржи.</p>
+          <p className="text-xs text-muted-foreground">Бот доливает маржу, чтобы ликвидация была дальше стопа. Добор не теряется: когда стоп переносится в безубыток, бот выводит его обратно, а при стопе он возвращается вместе с остатком маржи.</p>
         </div>
         <div className="space-y-1 border-t border-border pt-3 text-xs">
           {risk(h4, "4h и каскад")}

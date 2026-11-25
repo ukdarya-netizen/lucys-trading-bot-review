@@ -5,7 +5,8 @@
  *   isolated + 10x on the symbol → one limit IOC order (cap ±0.5%) with the
  *   source stop attached → read the position → if liquidation is not beyond
  *   the stop, add isolated margin until it is (or close if that cannot be
- *   done) → place the take (+5/+8/+10 %) for take strategies.
+ *   done) → place the take (+5/+8/+10 %) for take strategies. Once the stop
+ *   stands at break-even or better, the added margin is taken back.
  * Source commands (move_stop, close, partial close, cancel_entry) are applied
  * as they arrive; the source position sync is polled as a backup.
  * Every 20 s each account is reconciled with the exchange: closes by stop /
@@ -22,7 +23,7 @@ import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position 
 import { LEVERAGE, marginFor, type Account } from "./accounts";
 import {
   SIGNAL_TTL_MS, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
-  stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
+  releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
 } from "./plan";
 import {
   activeTrades, commandsForSignal, createTrade, event, getSourceSettings, symbolBusy, tradeById, tradesForSignal, updateTrade,
@@ -741,6 +742,48 @@ export function createExecutor(deps: {
     return { trade, pos: p, added };
   }
 
+  /**
+   * Owner 2026-11-25: the margin added to keep liquidation beyond the stop is taken back once the stop stands
+   * at or past the bot's own entry (break-even, trailing) — then it only sits locked. Only what the bot added
+   * (margin_added), never the position's own margin, and only as much as keeps liquidation beyond the stop
+   * (releaseAmount). A refusal by BingX is kept once an hour and tried again later; the position is untouched.
+   */
+  async function releaseAddedMargin(rt: Runtime, t: Trade, pos: Position): Promise<void> {
+    if (!(t.margin_added > 0) || t.stop_price === null || !t.entry_price) return;
+    const d = t.side === "long" ? 1 : -1;
+    if (d * (t.stop_price - t.entry_price) < 0) return; // the stop is not at break-even yet
+    const c = await rt.ex.contract(t.symbol, "protect");
+    const amount = releaseAmount({
+      side: t.side, qty: pos.qty, stop: t.stop_price, liquidation: pos.liquidationPrice, entry: pos.avgPrice,
+      added: t.margin_added, pricePrecision: c.pricePrecision,
+    });
+    if (Number(amount) <= 0) return;
+    const refused = await pool.query(
+      "SELECT 1 FROM ex_events WHERE trade_id = $1 AND kind = 'margin_release_failed' AND created_at > now() - interval '1 hour' LIMIT 1", [t.id],
+    ).catch(() => ({ rowCount: 1 }));
+    if (refused.rowCount) return;
+    try {
+      await rt.ex.reduceMargin(t.symbol, posSide(t.side), amount, "protect");
+    } catch (e) {
+      if (!(e instanceof BingXError) || e.kind === "rate") throw e;
+      if (e.ambiguous) {
+        // The answer was lost: did the margin go down? If not, the next pass asks again.
+        const again = await findPosition(rt, t);
+        if (!again || again.margin === null || pos.margin === null || again.margin > pos.margin - Number(amount) / 2) return;
+      } else {
+        await event(rt.acct.id, t, "margin_release_failed", { amount, message: errText(e), liquidation: pos.liquidationPrice, stop: t.stop_price });
+        return;
+      }
+    }
+    const p = (await findPosition(rt, t)) ?? pos;
+    const cur = await updateTrade(t.id, {
+      margin_added: Math.max(0, Math.round((t.margin_added - Number(amount)) * 100) / 100), margin: p.margin, liquidation_price: p.liquidationPrice,
+    });
+    await event(rt.acct.id, cur, "margin_released", { amount, liquidationBefore: pos.liquidationPrice, liquidation: p.liquidationPrice, stop: cur.stop_price });
+    const asset = rt.acct.env === "vst" ? "VST" : "USDT";
+    await say(`${head(rt, cur)}\nСтоп уже в безубытке — долитая маржа выведена обратно: ${amount} ${asset}\nСтоп ${fmt(cur.stop_price)} · ликвидация теперь ${fmt(p.liquidationPrice)}`);
+  }
+
   async function protectiveOrders(rt: Runtime, t: Trade): Promise<{ stops: Order[]; takes: Order[] }> {
     const list = await rt.ex.openOrders(t.symbol, "protect");
     const mine = list.filter((o) => o.positionSide === posSide(t.side) && o.side === closeSide(t.side));
@@ -1258,6 +1301,7 @@ export function createExecutor(deps: {
       if (kept.added > 0) {
         await say(`${head(rt, kept.trade)}\nЛиквидация подошла к стопу (комиссии и фандинг съели маржу): долито ${kept.added.toFixed(2)} USDT\nСтоп ${fmt(kept.trade.stop_price)} · ликвидация теперь ${fmt(kept.pos.liquidationPrice)}`);
       }
+      else await releaseAddedMargin(rt, kept.trade, kept.pos);
       if (cur.take_pct) await ensureTake(rt, cur, pos);
       if (ownMgmt(cur)) await manage(rt, (await tradeById(cur.id))!);
     }).catch(async (e) => {
