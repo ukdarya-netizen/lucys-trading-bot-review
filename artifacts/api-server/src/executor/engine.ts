@@ -17,7 +17,7 @@
  * off, size, subscribers, and a strategy — "source" (Nihilist leads by its
  * commands) or one the bot manages itself on the live price (manage()).
  */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { pool } from "@workspace/db";
 import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position } from "./bingx";
 import { LEVERAGE, marginFor, type Account } from "./accounts";
@@ -101,16 +101,10 @@ export function createExecutor(deps: {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => undefined);
   const runtimes = new Map<string, Runtime>();
-  type ReconcileIssue = { source?: string; symbol?: string; message: string; kind?: "untracked" };
-  type OrphanObservation = { count: number; at: number };
-  const orphanObservations = new Map<string, OrphanObservation>();
-  const lastIdlePositionAudit = new Map<string, number>();
+  type ReconcileIssue = { source?: string; symbol?: string; message: string };
+  // Clean reconcile passes needed before «сверка подтверждена» (and the minimum gap between them).
   const ORPHAN_CONFIRMATIONS = 3;
   const ORPHAN_MIN_OBSERVATION_GAP_MS = 15_000;
-  const ORPHAN_MAX_OBSERVATION_GAP_MS = 120_000;
-  const ORPHAN_CLOSE_RETRY_MS = 60_000;
-  const ORPHAN_CLOSE_MAX_ATTEMPTS_PER_HOUR = 3;
-  const IDLE_POSITION_AUDIT_MS = 60_000;
 
   async function refreshAccounts(): Promise<Runtime[]> {
     const list = await deps.loadAccounts();
@@ -201,275 +195,12 @@ export function createExecutor(deps: {
     }
   }
 
-  function resetOrphanObservations(accountId: string): void {
-    const prefix = `${accountId}|`;
-    for (const key of orphanObservations.keys()) {
-      if (key.startsWith(prefix)) orphanObservations.delete(key);
-    }
-  }
+  /*
+   * Owner 2026-11-28 (IDOL closed twice): a BingX position with no bot trade is the owner's own —
+   * opened by hand. The bot never closes it, never cancels its orders and does not count it as a
+   * reconcile problem. (The former «orphan close» market-closed such positions after three passes.)
+   */
 
-  async function closeUntrackedPosition(rt: Runtime, position: Position): Promise<boolean> {
-    // Automatic exchange closes are limited to the owner's real/demo accounts.
-    // Subscriber and simulated accounts are never affected by this rule.
-    if (!productionTrading() || !rt.acct.id.startsWith("owner-") || rt.acct.subscriberId !== null || rt.acct.paper) return false;
-
-    const symbol = exSymbol(position.symbol);
-    const side = position.positionSide;
-    const lockKey = `orphan-close:${rt.acct.id}:${symbol}:${side}`;
-    const client = await pool.connect().catch((e) => {
-      log("executor: orphan close lock unavailable", e);
-      return null;
-    });
-    if (!client) return false;
-    let locked = false;
-    try {
-      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [lockKey]);
-      locked = true;
-
-      const matchingTrade = (await activeTrades(rt.acct.id)).some((trade) =>
-        exSymbol(trade.symbol) === symbol && posSide(trade.side) === side);
-      if (matchingTrade) return true;
-
-      const attempts = await client.query<{ count: number }>(
-        `SELECT count(*)::int AS count FROM ex_events
-         WHERE account_id = $1 AND symbol = $2 AND kind = 'orphan_close_attempt'
-           AND detail->>'positionSide' = $3 AND detail->>'clientOrderId' IS NOT NULL
-           AND created_at > now() - interval '1 hour'`,
-        [rt.acct.id, symbol, side],
-      );
-      if (Number(attempts.rows[0]?.count ?? 0) >= ORPHAN_CLOSE_MAX_ATTEMPTS_PER_HOUR) {
-        log("executor: orphan close halted after attempt limit", { accountId: rt.acct.id, symbol, side });
-        return false;
-      }
-
-      const lastAttempt = await client.query<{ detail: Record<string, unknown>; created_at: Date }>(
-        `SELECT detail, created_at FROM ex_events
-         WHERE account_id = $1 AND symbol = $2 AND kind = 'orphan_close_attempt'
-           AND detail->>'positionSide' = $3
-         ORDER BY id DESC LIMIT 1`,
-        [rt.acct.id, symbol, side],
-      );
-      const priorAttempt = lastAttempt.rows[0];
-      if (priorAttempt && now() - new Date(priorAttempt.created_at).getTime() < ORPHAN_CLOSE_RETRY_MS) return false;
-      const priorClientOrderId = String(priorAttempt?.detail?.clientOrderId ?? "");
-      if (priorClientOrderId) {
-        // A timed-out market request may still have reached BingX. Never resend
-        // while its order is pending or while order status cannot be read.
-        const priorOrder = await rt.ex.queryOrder(symbol, { clientOrderId: priorClientOrderId }, "protect");
-        if (priorOrder && !["FILLED", "CANCELED", "EXPIRED", "REJECTED"].includes(priorOrder.status)) {
-          const open = await rt.ex.openOrders(symbol, "protect");
-          if (open.some((order) => order.orderId === priorOrder.orderId)) return false;
-        }
-      }
-
-      const currentPositions = await rt.ex.positions(symbol, "protect");
-      const current = currentPositions.find((item) => item.symbol === symbol && item.positionSide === side);
-      const latestTrades = await activeTrades(rt.acct.id);
-      if (latestTrades.some((trade) => exSymbol(trade.symbol) === symbol && posSide(trade.side) === side)) return true;
-      if (!current) {
-        await client.query(
-          `INSERT INTO ex_events (account_id, trade_id, source_signal_id, symbol, kind, detail)
-           VALUES ($1, NULL, NULL, $2, 'orphan_close_attempt', $3)`,
-          [rt.acct.id, symbol, JSON.stringify({ positionSide: side, status: "position_absent", cleanupPending: true })],
-        );
-        return false;
-      }
-
-      const attemptRow = await client.query<{ id: number }>(
-        `INSERT INTO ex_events (account_id, trade_id, source_signal_id, symbol, kind, detail)
-         VALUES ($1, NULL, NULL, $2, 'orphan_close_attempt', $3) RETURNING id`,
-        [rt.acct.id, symbol, JSON.stringify({ positionSide: side, qty: current.qty, status: "preflight", cleanupPending: true })],
-      );
-      const attemptId = attemptRow.rows[0]?.id;
-      if (!attemptId) return false;
-
-      const contract = await rt.ex.contract(symbol, "protect");
-      const quantity = decimalAt(current.qty, contract.quantityPrecision, "floor");
-      if (!(Number(quantity) > 0)) {
-        await client.query(
-          "UPDATE ex_events SET detail = detail || $2::jsonb WHERE id = $1",
-          [attemptId, JSON.stringify({ status: "preflight_failed", error: "rounded quantity is zero", cleanupPending: true })],
-        );
-        return false;
-      }
-      const clientOrderId = `oc${randomUUID().replace(/-/g, "").slice(0, 24)}`;
-      await client.query(
-        "UPDATE ex_events SET detail = detail || $2::jsonb WHERE id = $1",
-        [attemptId, JSON.stringify({ clientOrderId, qty: Number(quantity), status: "pending", cleanupPending: true })],
-      );
-
-      try {
-        const order = await rt.ex.placeOrder({
-          symbol,
-          side: side === "LONG" ? "SELL" : "BUY",
-          positionSide: side,
-          type: "MARKET",
-          quantity,
-          clientOrderId,
-        }, "protect");
-        await client.query(
-          "UPDATE ex_events SET detail = detail || $2::jsonb WHERE id = $1",
-          [attemptId, JSON.stringify({ status: "sent", orderId: order.orderId, executedQty: order.executedQty, cleanupPending: true })],
-        );
-        log("executor: orphan BingX position close sent", { accountId: rt.acct.id, symbol, side, qty: quantity, orderId: order.orderId });
-      } catch (e) {
-        await client.query(
-          "UPDATE ex_events SET detail = detail || $2::jsonb WHERE id = $1",
-          [attemptId, JSON.stringify({
-            status: e instanceof BingXError && e.ambiguous ? "ambiguous" : "rejected",
-            error: errText(e),
-            cleanupPending: true,
-          })],
-        ).catch(() => undefined);
-        log("executor: orphan BingX position close failed", { accountId: rt.acct.id, symbol, side, error: errText(e) });
-      }
-      return false;
-    } catch (e) {
-      log("executor: orphan position close check failed", { accountId: rt.acct.id, symbol, side, error: errText(e) });
-      return false;
-    } finally {
-      if (locked) await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]).catch(() => undefined);
-      client.release();
-    }
-  }
-
-  async function cleanupPendingOrphanOrders(rt: Runtime, positions: Position[]): Promise<ReconcileIssue[]> {
-    if (!productionTrading() || !rt.acct.id.startsWith("owner-") || rt.acct.subscriberId !== null || rt.acct.paper) return [];
-    const pending = await pool.query<{ id: number; symbol: string; detail: Record<string, unknown> }>(
-      `SELECT DISTINCT ON (symbol, detail->>'positionSide') id, symbol, detail
-       FROM ex_events
-       WHERE account_id = $1 AND kind = 'orphan_close_attempt' AND detail->>'cleanupPending' = 'true'
-       ORDER BY symbol, detail->>'positionSide', id DESC`,
-      [rt.acct.id],
-    );
-    const issues: ReconcileIssue[] = [];
-    for (const row of pending.rows) {
-      const symbol = exSymbol(row.symbol);
-      const side = String(row.detail.positionSide ?? "");
-      if (side !== "LONG" && side !== "SHORT") continue;
-      if (positions.some((position) => position.symbol === symbol && position.positionSide === side)) continue;
-
-      const lockKey = `orphan-close:${rt.acct.id}:${symbol}:${side}`;
-      const client = await pool.connect().catch((e) => {
-        log("executor: orphan order cleanup lock unavailable", e);
-        return null;
-      });
-      if (!client) {
-        issues.push({ symbol, kind: "untracked", message: "Protective order cleanup is not confirmed" });
-        continue;
-      }
-      let locked = false;
-      try {
-        await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [lockKey]);
-        locked = true;
-        const currentEvent = await client.query<{ detail: Record<string, unknown> }>(
-          "SELECT detail FROM ex_events WHERE id = $1 AND account_id = $2",
-          [row.id, rt.acct.id],
-        );
-        const detail = currentEvent.rows[0]?.detail;
-        if (!detail || detail.cleanupPending !== true) continue;
-        const lastCleanupAt = Date.parse(String(detail.cleanupAttemptAt ?? ""));
-        if (Number.isFinite(lastCleanupAt) && now() - lastCleanupAt < ORPHAN_CLOSE_RETRY_MS) {
-          issues.push({ symbol, kind: "untracked", message: "Protective order cleanup is pending" });
-          continue;
-        }
-        await client.query(
-          `UPDATE ex_events SET detail = detail || $4::jsonb
-           WHERE account_id = $1 AND symbol = $2 AND kind = 'orphan_close_attempt'
-             AND detail->>'positionSide' = $3 AND detail->>'cleanupPending' = 'true'`,
-          [rt.acct.id, symbol, side, JSON.stringify({ cleanupAttemptAt: new Date(now()).toISOString() })],
-        );
-
-        const active = await activeTrades(rt.acct.id);
-        if (active.some((trade) => exSymbol(trade.symbol) === symbol && posSide(trade.side) === side)) {
-          await client.query(
-            `UPDATE ex_events SET detail = detail || '{"cleanupPending":false,"cleanupSkipped":"active_trade"}'::jsonb
-             WHERE account_id = $1 AND symbol = $2 AND kind = 'orphan_close_attempt'
-               AND detail->>'positionSide' = $3 AND detail->>'cleanupPending' = 'true'`,
-            [rt.acct.id, symbol, side],
-          );
-          continue;
-        }
-        const fresh = await rt.ex.positions(symbol, "protect");
-        if (fresh.some((position) => position.symbol === symbol && position.positionSide === side)) {
-          issues.push({ symbol, kind: "untracked", message: "Position remains open; protective orders retained" });
-          continue;
-        }
-
-        const open = await rt.ex.openOrders(symbol, "protect");
-        const protective = open.filter((order) =>
-          order.positionSide === side && /^(STOP|TAKE_PROFIT)/i.test(order.type));
-        for (const order of protective) await rt.ex.cancelOrder(symbol, order.orderId);
-        const remaining = await rt.ex.openOrders(symbol, "protect");
-        const stillOpen = remaining.some((order) =>
-          order.positionSide === side && /^(STOP|TAKE_PROFIT)/i.test(order.type));
-        if (stillOpen) {
-          issues.push({ symbol, kind: "untracked", message: "Protective orders remain open" });
-          continue;
-        }
-        await client.query(
-          `UPDATE ex_events SET detail = detail || $4::jsonb
-           WHERE account_id = $1 AND symbol = $2 AND kind = 'orphan_close_attempt'
-             AND detail->>'positionSide' = $3 AND detail->>'cleanupPending' = 'true'`,
-          [rt.acct.id, symbol, side, JSON.stringify({
-            cleanupPending: false,
-            ordersCleanedAt: new Date(now()).toISOString(),
-            cancelledOrderIds: protective.map((order) => order.orderId),
-          })],
-        );
-        await say(`${rt.acct.label} · ${symbol.replace(/-/g, "")} ${side.toLowerCase()}: позиция закрыта после сверки с BingX; защитных заявок этой стороны не осталось. В «Открытых» записи не было.`);
-      } catch (e) {
-        log("executor: orphan protective order cleanup failed", { accountId: rt.acct.id, symbol, side, error: errText(e) });
-        issues.push({ symbol, kind: "untracked", message: "Protective order cleanup failed" });
-      } finally {
-        if (locked) await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]).catch(() => undefined);
-        client.release();
-      }
-    }
-    return issues;
-  }
-
-  async function reportUntrackedPositions(rt: Runtime, trades: Trade[], positions: Position[]): Promise<ReconcileIssue[]> {
-    const tracked = new Set(trades.map((trade) => `${exSymbol(trade.symbol)}:${posSide(trade.side)}`));
-    const current = new Set<string>();
-    const issues: ReconcileIssue[] = [];
-    for (const position of positions) {
-      if (!Number.isFinite(position.qty) || Math.abs(position.qty) <= 1e-12) continue;
-      if (tracked.has(`${position.symbol}:${position.positionSide}`)) continue;
-      const key = `${rt.acct.id}|${position.symbol}|${position.positionSide}`;
-      current.add(key);
-      const observedAt = now();
-      const previous = orphanObservations.get(key);
-      let count = 1;
-      let at = observedAt;
-      if (previous && observedAt - previous.at <= ORPHAN_MAX_OBSERVATION_GAP_MS) {
-        if (observedAt - previous.at < ORPHAN_MIN_OBSERVATION_GAP_MS) {
-          count = previous.count;
-          at = previous.at;
-        } else {
-          count = previous.count + 1;
-        }
-      }
-      orphanObservations.set(key, { count, at });
-      if (count >= ORPHAN_CONFIRMATIONS) {
-        const resolved = await closeUntrackedPosition(rt, position);
-        if (resolved) {
-          orphanObservations.delete(key);
-          continue;
-        }
-      }
-      issues.push({
-        symbol: position.symbol,
-        kind: "untracked",
-        message: `BingX position ${position.symbol} ${position.positionSide} has no active bot trade`,
-      });
-    }
-    const prefix = `${rt.acct.id}|`;
-    for (const key of orphanObservations.keys()) {
-      if (key.startsWith(prefix) && !current.has(key)) orphanObservations.delete(key);
-    }
-    return issues;
-  }
   // Price factor of a trade whose symbol differs on BingX (source price × factor = BingX price).
   const factors = new Map<number, number>();
   async function factorOf(t: { id: number }): Promise<number> {
@@ -942,9 +673,11 @@ export function createExecutor(deps: {
           : t.pending_close_reason ?? (last ? "manual" : byPrice() ?? "closed_unknown");
     const result = closing.length ? closing.reduce((s, o) => s + pnl(t.side, entry, o.avgPrice, o.executedQty), 0)
       : posClose ? (posClose.realised ?? (exit !== null && t.qty ? pnl(t.side, entry, exit, t.qty) : null)) : null;
-    // Leftover protective orders of this side.
+    // Leftover protective (closing) orders of this side — never an entry order placed by hand (owner 2026-11-28).
     const open = await rt.ex.openOrders(t.symbol, "normal").catch(() => [] as Order[]);
-    for (const o of open.filter((o) => o.positionSide === posSide(t.side))) await rt.ex.cancelOrder(t.symbol, o.orderId);
+    for (const o of open.filter((o) => o.positionSide === posSide(t.side) && o.side === closeSide(t.side) && /^(STOP|TAKE_PROFIT)/i.test(o.type))) {
+      await rt.ex.cancelOrder(t.symbol, o.orderId);
+    }
     // Owner 2026-11-17 (HANA came twice): only the pass that really closes the trade books it and reports it.
     const claimed = await pool.query("UPDATE ex_trades SET status = 'closed', updated_at = now() WHERE id = $1 AND status <> 'closed' RETURNING id", [t.id]);
     goneSince.delete(t.id);
@@ -1208,19 +941,11 @@ export function createExecutor(deps: {
   // ---------------- reconciliation ----------------
   async function reconcile(rt: Runtime): Promise<ReconcileIssue[] | null> {
     const trades = await activeTrades(rt.acct.id);
-    if (!trades.length) {
-      const auditedAt = now();
-      if (auditedAt - (lastIdlePositionAudit.get(rt.acct.id) ?? 0) < IDLE_POSITION_AUDIT_MS) return null;
-      lastIdlePositionAudit.set(rt.acct.id, auditedAt);
-    }
+    if (!trades.length) return []; // nothing of the bot's own; positions opened by hand are not its business
     const all = await rt.ex.positions(undefined, "normal");
-    const currentTrades = await activeTrades(rt.acct.id);
-    const cleanupIssues = await cleanupPendingOrphanOrders(rt, all);
-    const untrackedIssues = await reportUntrackedPositions(rt, currentTrades, all);
-    if (!trades.length) return [...cleanupIssues, ...untrackedIssues];
     // One request for the open orders of every symbol in this pass (BingX limits openOrders: 100410).
     await rt.ex.prefetchOpenOrders(trades.map((t) => t.symbol)).catch(() => undefined);
-    const issues: ReconcileIssue[] = [...cleanupIssues, ...untrackedIssues];
+    const issues: ReconcileIssue[] = [];
     await Promise.all(trades.map((t) => withLock(rt, t.symbol, async () => {
       const cur = await tradeById(t.id);
       if (!cur || !["opening", "open", "closing", "unknown"].includes(cur.status)) return;
@@ -1436,7 +1161,6 @@ export function createExecutor(deps: {
         return { id: rt.acct.id, label: rt.acct.label, ok: true, error: null };
       } catch (e) {
         const message = errText(e);
-        resetOrphanObservations(rt.acct.id);
         await reportReconcileIssues(rt, [{ message }]);
         log(`executor: reconcile ${rt.acct.id} failed`, e);
         return { id: rt.acct.id, label: rt.acct.label, ok: false, error: message };
