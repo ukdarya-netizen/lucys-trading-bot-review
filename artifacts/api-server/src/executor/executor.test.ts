@@ -664,6 +664,41 @@ test("a reconcile pass asks BingX for open orders once for all symbols (not once
   assert.equal(asked[0]!.params.symbol, undefined);
 });
 
+test("owner 2026-11-28 (IDOL): a position opened by hand — no bot trade — is never closed, its orders never cancelled, even in production", async (t) => {
+  const manualFake = createFakeBingX({ equity: 10_000, prices: { "IDL-USDT": 1, "BOT-USDT": 100 } });
+  const manualHost = await manualFake.start();
+  const prevDeployment = process.env.REPLIT_DEPLOYMENT; const prevEnv = process.env.NODE_ENV;
+  process.env.REPLIT_DEPLOYMENT = "1"; process.env.NODE_ENV = "production";
+  t.after(async () => {
+    if (prevDeployment === undefined) delete process.env.REPLIT_DEPLOYMENT; else process.env.REPLIT_DEPLOYMENT = prevDeployment;
+    if (prevEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevEnv;
+    await manualFake.stop();
+  });
+  let clock = Date.now();
+  const notes: string[] = [];
+  const own = createExecutor({
+    loadAccounts: async () => [{ ...account(), id: "owner-manual", label: "BingX REAL" }],
+    entryAllowed: async () => true,
+    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret, host: manualHost }),
+    send: async (text) => { notes.push(text); },
+    now: () => clock,
+  });
+  // By hand: a long, its stop and a limit order to add.
+  manualFake.handle("POST", "/openApi/swap/v2/trade/order", { symbol: "IDL-USDT", side: "BUY", positionSide: "LONG", type: "MARKET", quantity: "100" });
+  manualFake.handle("POST", "/openApi/swap/v2/trade/order", { symbol: "IDL-USDT", side: "SELL", positionSide: "LONG", type: "STOP_MARKET", quantity: "100", stopPrice: "0.9" });
+  manualFake.handle("POST", "/openApi/swap/v2/trade/order", { symbol: "IDL-USDT", side: "BUY", positionSide: "LONG", type: "LIMIT", quantity: "50", price: "0.95" });
+  const ordersBefore = manualFake.orders.filter((o: any) => o.symbol === "IDL-USDT" && o.status === "NEW").length;
+  assert.ok(ordersBefore >= 1, "the manual stop is in place");
+  const passes = async () => { for (let i = 0; i < 6; i++) { clock += 61_000; await own.reconcileAll(); } };
+  await passes(); // no bot trade on the account at all
+  await own.onSignal(sig(50001, "BOTUSDT", 91)); // a bot trade on another coin
+  await passes();
+  assert.ok(manualFake.positions.some((p: any) => p.symbol === "IDL-USDT" && p.side === "LONG"), "the manual position is still open");
+  assert.equal(manualFake.orders.filter((o: any) => o.symbol === "IDL-USDT" && o.status === "NEW").length, ordersBefore, "its orders are untouched");
+  assert.equal(manualFake.calls.filter((c) => c.params.symbol === "IDL-USDT" && c.method !== "GET").length, 3, "the bot sent nothing for IDL");
+  assert.ok(!notes.some((n) => n.includes("IDL")), notes.join("\n"));
+});
+
 test("source-sync failures and unsettled trades never report a match; three fresh clean passes confirm recovery once", async (t) => {
   const reconciliationFake = createFakeBingX({ equity: 10_000, prices: { "RECON-USDT": 100 } });
   const reconciliationHost = await reconciliationFake.start();
