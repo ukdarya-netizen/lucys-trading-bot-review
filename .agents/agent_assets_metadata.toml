@@ -28,3 +28,17 @@ mtime_ms = 1794235879306
 storage_uri = "gcs://replit-rams-assets-janeway/rams/assets/repl:2284c048-d545-496b-b20a-27f7051bb340/c79cf033-b4ac-4020-b18b-d5c616cb73e2/95bd2c6a-9b02-455f-a508-2e881f3dc2e8"
 storage_version_token = "1794235887993135"
 content_type = "application/octet-stream"
+
+[[outputs]]
+id = "OfXKMf9PCQYzUqu_Ipfxt"
+uri = "file://.agents/outputs/cab-real-audit.zip"
+type = "unspecified"
+title = "CAB REAL: позиции и исходники"
+description = "Архив с production SELECT-выгрузкой owner-real/CAB с 1 ноября 2026 года и копиями 16 исходных файлов."
+logical_id = "50824eaa-597b-4920-a686-73e6b8cfe48e"
+content_hash = "sha256:f1d71466b7adda580eb1fda3833402a77fdf8416560992e5995dacdf09c3ed1f"
+size = 554567
+mtime_ms = 1795965902885
+storage_uri = "gcs://replit-rams-assets-janeway/rams/assets/repl:2284c048-d545-496b-b20a-27f7051bb340/50824eaa-597b-4920-a686-73e6b8cfe48e/d56a2000-da21-4761-9d79-146bc15d9be2"
+storage_version_token = "1795965912349278"
+content_type = "application/octet-stream"
