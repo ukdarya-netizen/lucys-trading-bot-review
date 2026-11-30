@@ -1,7 +1,8 @@
 import { Switch, Route, Link, Redirect, useLocation } from "wouter";
 import { useAuth, useClerk, useUser } from "@clerk/react";
 import { HeartPulse, LogOut, LayoutDashboard, List, History, ShieldAlert, Terminal, Wallet, Target, Database, Activity, FlaskConical, Users, UserRound, SlidersHorizontal, Archive, Crosshair, ChevronDown, ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/subscriber-api";
 import { BrandLockup, BrandMark } from "@/components/brand";
 import JournalSubscribers from "./JournalSubscribers";
 import SubscriberApp from "./subscriber/SubscriberApp";
@@ -38,6 +39,12 @@ export default function JournalLayout() {
   const { user } = useUser();
   const { data: access, isLoading, error } = useGetJournalAccess({
     query: { queryKey: getGetJournalAccessQueryKey(), enabled: Boolean(isLoaded && isSignedIn), refetchInterval: 15000 }
+  });
+  const security = useQuery({
+    queryKey: ["security-health"],
+    queryFn: () => api<{ level: "ok" | "warn" | "crit" }>("/journal/executor/security"),
+    enabled: Boolean(isLoaded && isSignedIn && access?.authorized),
+    refetchInterval: 60_000,
   });
 
   if (!isLoaded || (isSignedIn && isLoading)) {
@@ -112,7 +119,8 @@ export default function JournalLayout() {
               {(i === 0 || NAV_ITEMS[i - 1]!.group !== item.group) && (
                 <p className={`px-3 pb-1 text-[10px] uppercase tracking-wider text-muted-foreground ${i ? "pt-4" : ""}`}>{item.group}</p>
               )}
-              <NavLink href={item.href} icon={item.icon} active={location === item.href} sub={item.sub}>{item.label}</NavLink>
+              <NavLink href={item.href} icon={item.icon} active={location === item.href} sub={item.sub}
+                alert={item.href === "/journal/health" && security.data?.level === "crit"}>{item.label}</NavLink>
             </div>
           ))}
         </nav>
@@ -172,7 +180,8 @@ export default function JournalLayout() {
         </div>
          <nav aria-label="Разделы дневника" className="cyber-mobile-nav md:hidden fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-border pb-[env(safe-area-inset-bottom)]">
           {NAV_ITEMS.map((item) => (
-            <MobileNavLink key={item.href} href={item.href} active={location === item.href} icon={item.icon}>
+            <MobileNavLink key={item.href} href={item.href} active={location === item.href} icon={item.icon}
+              alert={item.href === "/journal/health" && security.data?.level === "crit"}>
               {item.short}
             </MobileNavLink>
           ))}
@@ -198,7 +207,11 @@ function SwitchLink({ href, active, testId, real = false, children }: {
   );
 }
 
-function MobileNavLink({ href, icon: Icon, active, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; children: React.ReactNode }) {
+function AlertBadge() {
+  return <span aria-label="Критический статус безопасности" className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-destructive text-[11px] font-black leading-none text-destructive-foreground">!</span>;
+}
+
+function MobileNavLink({ href, icon: Icon, active, alert, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; alert?: boolean; children: React.ReactNode }) {
   return (
     <Link
       href={href}
@@ -206,12 +219,12 @@ function MobileNavLink({ href, icon: Icon, active, children }: { href: string; i
       className={`flex min-h-16 min-w-[68px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium ${active ? "text-primary" : "text-muted-foreground"}`}
     >
       <Icon className="w-5 h-5" />
-      {children}
+      <span className="flex items-center">{children}{alert && <AlertBadge />}</span>
     </Link>
   );
 }
 
-function NavLink({ href, icon: Icon, active, sub, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; sub?: string; children: React.ReactNode }) {
+function NavLink({ href, icon: Icon, active, sub, alert, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; sub?: string; alert?: boolean; children: React.ReactNode }) {
   return (
     <Link
       href={href}
@@ -223,7 +236,7 @@ function NavLink({ href, icon: Icon, active, sub, children }: { href: string; ic
     >
       <Icon className="w-4 h-4 mr-3 mt-0.5 shrink-0" />
       <span className="flex min-w-0 flex-col">
-        <span>{children}</span>
+        <span className="flex items-center">{children}{alert && <AlertBadge />}</span>
         {sub && <span className={`text-xs font-normal ${active ? "text-primary/60" : "text-muted-foreground/60"}`}>{sub}</span>}
       </span>
     </Link>

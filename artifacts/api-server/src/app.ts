@@ -8,6 +8,7 @@ import { botRequestHandler } from "./bullet-bot/bot-runtime.mjs";
 import { executorEnabled, executorRequestHandler } from "./executor";
 import { INTAKE_PATHS } from "./executor/intake";
 import { logger } from "./lib/logger";
+import { clerkLoginBruteForceGuard, securityAuditMiddleware } from "./lib/security-monitor";
 import {
   CLERK_PROXY_PATH,
   clerkProxyMiddleware,
@@ -35,7 +36,14 @@ app.use(
     },
   }),
 );
-app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
+app.use(securityAuditMiddleware);
+app.use(
+  CLERK_PROXY_PATH,
+  express.json({ limit: "64kb" }),
+  express.urlencoded({ extended: false, limit: "64kb" }),
+  clerkLoginBruteForceGuard,
+  clerkProxyMiddleware(),
+);
 app.use(cors({ credentials: true, origin: true }));
 // Bullet already sends to the original ingress URL. Route its POST to the new
 // PAPER bot before the JSON parser consumes the raw body. Historical GET routes

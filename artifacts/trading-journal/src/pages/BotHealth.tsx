@@ -2,7 +2,7 @@
 // then the bot, sources, BingX, trades that need attention, errors of 24 h and Telegram.
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertTriangle, CheckCircle2, Radio, Send, Server, XCircle } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Radio, Send, Server, ShieldAlert, XCircle } from "lucide-react";
 import { api } from "@/lib/subscriber-api";
 import { InboxLine, type InboxInfo } from "@/components/SourceSettings";
 
@@ -22,6 +22,18 @@ type Health = {
   errors: Array<{ kind: string; text: string; n: number; lastAt: string | null; lastSymbol: string | null; lastMessage: string | null }>;
   failed: Array<{ reason: string; text: string; n: number }>;
   telegram: { pending: number; oldestPendingAt: string | null; failed24h: number; lastError: string | null; lastErrorAt: string | null; lastSentAt: string | null } | null;
+};
+type SecurityHealth = {
+  level: "ok" | "warn" | "crit";
+  reasons: string[];
+  sinceStart: string;
+  clerkSecretSet: boolean;
+  signingProvider: "Clerk";
+  rejected1h: number;
+  counts24h: Array<{ kind: string; label: string; count: number }>;
+  topIps24h: Array<{ ip: string; count: number; lastAt: string; kinds: string[] }>;
+  activeLocks: string[];
+  lastEvents: Array<{ at: string; label: string; ip: string; path: string; email?: string }>;
 };
 
 const when = (v: string | number | null) => (v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
@@ -64,6 +76,11 @@ function TradeList({ rows }: { rows: TradeRef[] }) {
 
 export default function BotHealth() {
   const q = useQuery({ queryKey: ["executor-health"], queryFn: () => api<Health>("/journal/executor/health"), refetchInterval: 15_000 });
+  const security = useQuery({
+    queryKey: ["security-health"],
+    queryFn: () => api<SecurityHealth>("/journal/executor/security"),
+    refetchInterval: 60_000,
+  });
   const h = q.data;
   if (!h) return <p className="text-sm text-muted-foreground">{q.error ? `Не удалось загрузить: ${(q.error as Error).message}` : "Загрузка…"}</p>;
   const tone = h.status === "green" ? "border-success/50 bg-success/10" : h.status === "yellow" ? "border-amber-400/50 bg-amber-400/10" : "border-destructive/60 bg-destructive/10";
@@ -162,6 +179,59 @@ export default function BotHealth() {
             </div>
           )}
         </>}
+      </Card>
+
+      <Card icon={<ShieldAlert className="h-4 w-4 text-primary" />} title="Безопасность">
+        {!security.data ? (
+          <p className="text-sm text-muted-foreground">
+            {security.error ? "Не удалось загрузить состояние безопасности." : "Загрузка…"}
+          </p>
+        ) : (
+          <>
+            <div className={`border p-3 text-sm ${
+              security.data.level === "crit" ? "border-destructive/60 bg-destructive/10"
+                : security.data.level === "warn" ? "border-amber-400/50 bg-amber-400/10"
+                  : "border-success/50 bg-success/10"
+            }`}>
+              <p className="font-bold">
+                {security.data.level === "crit" ? "CRITICAL" : security.data.level === "warn" ? "Есть замечания" : "Активных угроз не выявлено"}
+              </p>
+              {security.data.reasons.map((reason) => <p key={reason} className="mt-1">{reason}</p>)}
+            </div>
+            <Row k="Подпись входа">Clerk</Row>
+            <Row k="Секрет проверки Clerk задан">{security.data.clerkSecretSet ? "да" : "нет"}</Row>
+            <Row k="Отклонено за 1 час">{security.data.rejected1h}</Row>
+            <div className="border-t border-border pt-2 text-sm">
+              <p className="font-semibold">По видам за 24 часа</p>
+              {security.data.counts24h.map((item) => (
+                <Row key={item.kind} k={item.label}>{item.count}</Row>
+              ))}
+            </div>
+            <div className="border-t border-border pt-2 text-sm">
+              <p className="font-semibold">Топ IP за 24 часа</p>
+              {security.data.topIps24h.length
+                ? security.data.topIps24h.map((item) => (
+                    <Row key={item.ip} k={item.ip}>{item.count} · {when(item.lastAt)}</Row>
+                  ))
+                : <p className="mt-1 text-muted-foreground">Отказов нет.</p>}
+            </div>
+            <div className="border-t border-border pt-2 text-sm">
+              <p className="font-semibold">Последние события</p>
+              {security.data.lastEvents.length
+                ? security.data.lastEvents.map((item, index) => (
+                    <div key={`${item.at}-${index}`} className="border-t border-border py-1.5 first:border-t-0">
+                      <p>{item.label} · {item.ip} · {when(item.at)}</p>
+                      <p className="break-all text-xs text-muted-foreground">{item.path}{item.email ? ` · ${item.email}` : ""}</p>
+                    </div>
+                  ))
+                : <p className="mt-1 text-muted-foreground">Событий пока нет.</p>}
+            </div>
+            {security.data.activeLocks.map((lock) => <p key={lock} className="text-sm text-destructive">{lock}</p>)}
+            <p className="text-xs text-muted-foreground">
+              Счётчики обнуляются при деплое · с {when(security.data.sinceStart)}
+            </p>
+          </>
+        )}
       </Card>
     </div>
   );

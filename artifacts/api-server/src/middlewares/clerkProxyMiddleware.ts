@@ -20,8 +20,9 @@
  */
 
 import type { IncomingHttpHeaders } from 'http';
-import type { RequestHandler } from 'express';
-import { createProxyMiddleware } from 'http-proxy-middleware';
+import type { Request, RequestHandler } from 'express';
+import { createProxyMiddleware, fixRequestBody } from 'http-proxy-middleware';
+import { recordClerkLoginFailure } from '../lib/security-monitor';
 
 const CLERK_FAPI = 'https://frontend-api.clerk.dev';
 export const CLERK_PROXY_PATH = '/api/__clerk';
@@ -73,6 +74,9 @@ export function clerkProxyMiddleware(): RequestHandler {
       path.replace(new RegExp(`^${CLERK_PROXY_PATH}`), ''),
     on: {
       proxyReq: (proxyReq, req) => {
+        // The sign-in guard needs the submitted identifier; restore parsed JSON
+        // / form bodies so Clerk still receives the original request payload.
+        fixRequestBody(proxyReq, req as Request);
         const protocol = req.headers['x-forwarded-proto'] || 'https';
         const host = getClerkProxyHost(req) || '';
         const proxyUrl = `${protocol}://${host}${CLERK_PROXY_PATH}`;
@@ -97,6 +101,7 @@ export function clerkProxyMiddleware(): RequestHandler {
       // Content-Encoding is preserved. Length-known responses (e.g. /npm/*
       // assets) and body-less responses stream through without buffering.
       proxyRes: (proxyRes, req, res) => {
+        recordClerkLoginFailure(req as Request, proxyRes.statusCode ?? 0);
         const headers = { ...proxyRes.headers };
         // Transfer-Encoding/Connection are hop-by-hop (RFC 7230 §6.1).
         delete headers['transfer-encoding'];

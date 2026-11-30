@@ -13,6 +13,7 @@ import { CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingContr
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 import { telegramSender } from "../executor/telegram";
 import { getResult, ownCabReport, ownNihilistDataset, putResult } from "../executor/strategy-results";
+import { getSecurityHealth } from "../lib/security-monitor";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
 const router: IRouter = Router();
@@ -93,6 +94,10 @@ router.get("/journal/executor", requireJournalSession, requireJournalOwner, asyn
 router.get("/journal/executor/health", requireJournalSession, requireJournalOwner, async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(await executorHealth());
+});
+router.get("/journal/executor/security", requireJournalSession, requireJournalOwner, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(getSecurityHealth());
 });
 router.get("/journal/executor/trades/:id", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");

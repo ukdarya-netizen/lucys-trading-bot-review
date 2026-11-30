@@ -28,6 +28,59 @@ const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" &
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; code: string };
 
+type IntakeObservation = {
+  at: number;
+  source: Source | null;
+  kind: "signal" | "command";
+  accepted: boolean;
+  reason: string | null;
+};
+const intakeObservations: IntakeObservation[] = [];
+const INTAKE_OBSERVATION_LIMIT = 20_000;
+const INTAKE_OBSERVATION_WINDOW_MS = 24 * 60 * 60_000;
+
+function noteIntake(source: Source | null, kind: IntakeObservation["kind"], accepted: boolean, reason: string | null = null): void {
+  const at = Date.now();
+  while (intakeObservations.length && (
+    intakeObservations[0]!.at < at - INTAKE_OBSERVATION_WINDOW_MS ||
+    intakeObservations.length >= INTAKE_OBSERVATION_LIMIT
+  )) intakeObservations.shift();
+  intakeObservations.push({ at, source, kind, accepted, reason });
+}
+
+/** Volatile intake telemetry; deliberately stores no request bodies, tokens, or identifiers. */
+export function getIntakeHealthSnapshot(now = Date.now()) {
+  const recent = intakeObservations.filter((event) =>
+    event.kind === "signal" && event.at >= now - INTAKE_OBSERVATION_WINDOW_MS,
+  );
+  const bySource = Object.fromEntries((["cab", "nihilist", "btc"] as const).map((source) => {
+    const rows = recent.filter((event) => event.source === source);
+    const reasons = new Map<string, number>();
+    for (const row of rows) if (!row.accepted && row.reason) {
+      reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1);
+    }
+    let consecutiveRejected = 0;
+    for (let i = rows.length - 1; i >= 0 && !rows[i]!.accepted; i--) consecutiveRejected++;
+    return [source, {
+      attempts24h: rows.length,
+      rejected24h: rows.filter((row) => !row.accepted).length,
+      consecutiveRejected,
+      lastRejectedAt: rows.findLast((row) => !row.accepted)?.at ?? null,
+      reasons: [...reasons].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count),
+    }];
+  })) as Record<Source, {
+    attempts24h: number;
+    rejected24h: number;
+    consecutiveRejected: number;
+    lastRejectedAt: number | null;
+    reasons: Array<{ reason: string; count: number }>;
+  }>;
+  return {
+    bySource,
+    unclassifiedRejected24h: recent.filter((event) => event.source === null && !event.accepted).length,
+  };
+}
+
 /** CAB: cab-signal-N, side "buy", stopLoss; Nihilist: nh-signal-N, side long/short, stopLoss; Bitcoin MM: btc-signal-N, BTCUSDT, leverage. */
 export function parseSignal(b: any, source: Source, now: number): Parsed<SignalIn> {
   if (!b || typeof b !== "object") return { ok: false, code: "invalid_payload" };
@@ -113,29 +166,48 @@ export function createIntakeHandler(executor: Executor, opts: { now?: () => numb
   const log = opts.log ?? (() => undefined);
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url || "/", "http://x").pathname;
+    const kind: IntakeObservation["kind"] = path.endsWith("/commands") ? "command" : "signal";
     if (req.method !== "POST") return send(res, 405, { error: { code: "method_not_allowed" } });
     const source = sourceOfToken(req.headers["x-trading-token"]);
-    if (!source) return send(res, 401, { accepted: false, error: { code: "unauthorized" } });
+    if (!source) {
+      noteIntake(null, kind, false, "unauthorized");
+      return send(res, 401, { accepted: false, error: { code: "unauthorized" } });
+    }
     let body: any;
-    try { body = await readJson(req); } catch { return send(res, 400, { accepted: false, error: { code: "invalid_json" } }); }
+    try { body = await readJson(req); } catch {
+      noteIntake(source, kind, false, "invalid_json");
+      return send(res, 400, { accepted: false, error: { code: "invalid_json" } });
+    }
     const t = now();
     try {
       if (path.endsWith("/signals")) {
         const p = parseSignal(body, source, t);
-        if (!p.ok) return send(res, 422, { accepted: false, error: { code: p.code } });
+        if (!p.ok) {
+          noteIntake(source, "signal", false, p.code);
+          return send(res, 422, { accepted: false, error: { code: p.code } });
+        }
         await inboxPut("signal", p.value.sourceSignalId, p.value.sourceSignalId, body);
+        noteIntake(source, "signal", true);
         send(res, 202, { accepted: true, signal: { status: "pending", sourceSignalId: p.value.sourceSignalId } });
         void executor.onSignal(p.value).catch((e) => log("executor: signal failed", e));
         return;
       }
       const p = parseCommand(body, t);
-      if (!p.ok) return send(res, 422, { stored: false, error: { code: p.code } });
+      if (!p.ok) {
+        noteIntake(source, "command", false, p.code);
+        return send(res, 422, { stored: false, error: { code: p.code } });
+      }
       // Bitcoin MM (owner 2026-11-14): its token commands only its signals, and only its token commands them.
-      if ((source === "btc") !== p.value.sourceSignalId.startsWith("btc-")) return send(res, 422, { stored: false, error: { code: "invalid_sourceSignalId" } });
+      if ((source === "btc") !== p.value.sourceSignalId.startsWith("btc-")) {
+        noteIntake(source, "command", false, "invalid_sourceSignalId");
+        return send(res, 422, { stored: false, error: { code: "invalid_sourceSignalId" } });
+      }
       const fresh = await inboxPut("command", `cmd:${p.value.commandId}`, p.value.sourceSignalId, body);
+      noteIntake(source, "command", true);
       send(res, fresh ? 202 : 200, { stored: true, accepted: true, duplicate: !fresh, commandId: p.value.commandId });
       if (fresh) void executor.onCommand(p.value).catch((e) => log("executor: command failed", e));
     } catch (e) {
+      noteIntake(source, kind, false, "storage_unavailable");
       log("executor: intake failed", e);
       send(res, 503, { accepted: false, error: { code: "storage_unavailable" } });
     }
