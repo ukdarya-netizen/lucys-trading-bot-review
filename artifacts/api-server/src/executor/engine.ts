@@ -567,13 +567,65 @@ export function createExecutor(deps: {
     await updateTrade(t.id, { take_price: Number(tp) });
   }
 
-  async function replaceStop(rt: Runtime, t: Trade, newStop: number, why: string): Promise<void> {
+  const isCabImpulseBuy = (t: Trade) => t.source === "cab" && t.pattern === "impulse_buy";
+  type CabImpulseCoreExitState = { coreExitAt: number | null; movedByCommandAfter: boolean };
+  const cabImpulseCoreExitState = new Map<number, CabImpulseCoreExitState>();
+
+  async function cabImpulseCoreExitStatus(t: Trade): Promise<CabImpulseCoreExitState | null> {
+    if (!isCabImpulseBuy(t)) return null;
+    const remembered = cabImpulseCoreExitState.get(t.id);
+    if (remembered) return remembered;
+    try {
+      const result = await pool.query<{ core_exit_at: Date | null; moved_by_command_after: boolean }>(
+        `WITH core AS (
+           SELECT max(created_at) AS core_exit_at FROM ex_events
+           WHERE trade_id = $1 AND kind = 'partial_close_sent'
+             AND detail->>'reason' = 'source:core_exit'
+         )
+         SELECT core_exit_at,
+           CASE WHEN core_exit_at IS NULL THEN false ELSE EXISTS (
+             SELECT 1 FROM ex_events e
+             WHERE e.trade_id = $1 AND e.kind = 'command'
+               AND e.detail->>'type' = 'move_stop'
+               AND e.created_at > core.core_exit_at
+           ) END AS moved_by_command_after
+         FROM core`,
+        [t.id],
+      );
+      const row = result.rows[0];
+      if (!row?.core_exit_at) return { coreExitAt: null, movedByCommandAfter: false };
+      const state = {
+        coreExitAt: new Date(row.core_exit_at).getTime(),
+        movedByCommandAfter: row.moved_by_command_after,
+      };
+      cabImpulseCoreExitState.set(t.id, state);
+      return state;
+    } catch (error) {
+      log("executor: CAB impulse_buy core-exit state unavailable", error);
+      return null;
+    }
+  }
+
+  async function replaceStop(
+    rt: Runtime,
+    t: Trade,
+    newStop: number,
+    why: string,
+    options: { notify?: boolean; closeOnInvalid?: boolean } = {},
+  ): Promise<void> {
     const pos = await findPosition(rt, t);
     if (!pos) return;
     const q = await rt.ex.ticker(t.symbol, "protect");
     const price = t.side === "long" ? q.bid : q.ask;
     const kind: StopKind = stopKindFor(why, t.side, t.entry_price, newStop);
     if (!stopValid(t.side, newStop, price)) {
+      if (options.closeOnInvalid === false) {
+        log("executor: CAB impulse_buy break-even stop already passed; kept the existing stop", {
+          tradeId: t.id,
+          symbol: t.symbol,
+        });
+        return;
+      }
       // The new stop is already behind the price: close at market, named like a fill of that stop.
       await updateTrade(t.id, { stop_price: newStop, stop_kind: kind });
       await closeMarket(rt, (await tradeById(t.id))!, "stop_market");
@@ -584,7 +636,19 @@ export function createExecutor(deps: {
     for (const o of stops) await rt.ex.cancelOrder(t.symbol, o.orderId);
     const cur = await updateTrade(t.id, { stop_price: newStop, stop_kind: kind });
     await event(rt.acct.id, cur, "stop_moved", { stop: newStop, why, kind });
-    await say(`${head(rt, cur)}\n${stopMoveLine(kind, movePct(cur.side, cur.entry_price!, newStop), cur.source)}\nНовый стоп: ${fmt(newStop)}`);
+    if (options.notify !== false) {
+      await say(`${head(rt, cur)}\n${stopMoveLine(kind, movePct(cur.side, cur.entry_price!, newStop), cur.source)}\nНовый стоп: ${fmt(newStop)}`);
+    }
+  }
+
+  async function ensureCabImpulseCoreExitBreakEven(rt: Runtime, trade: Trade): Promise<void> {
+    if (!isCabImpulseBuy(trade)) return;
+    const coreExit = await cabImpulseCoreExitStatus(trade);
+    if (!coreExit?.coreExitAt || coreExit.movedByCommandAfter) return;
+    const current = await tradeById(trade.id);
+    if (!current || current.status !== "open" || !current.entry_price || current.stop_price === null) return;
+    if (Math.abs(current.stop_price - current.entry_price) < 1e-12) return;
+    await replaceStop(rt, current, current.entry_price, "breakeven", { closeOnInvalid: false });
   }
 
   /** Market close of all (or `qty` of) the position. Booking happens in finalize(). */
@@ -601,14 +665,19 @@ export function createExecutor(deps: {
     }, "protect");
     await event(rt.acct.id, t, full ? "close_sent" : "partial_close_sent", { reason, qty: amount });
     if (full) { await finalize(rt, (await tradeById(t.id))!); return; }
+    if (isCabImpulseBuy(t) && reason.toLowerCase() === "source:core_exit") {
+      cabImpulseCoreExitState.set(t.id, { coreExitAt: now(), movedByCommandAfter: false });
+    }
     // Partial: resize the stop and the take to what is left.
     const left = await findPosition(rt, t);
     if (!left) return;
     const { stops, takes } = await protectiveOrders(rt, t);
     for (const o of [...stops, ...takes]) await rt.ex.cancelOrder(t.symbol, o.orderId);
-    const cur = await updateTrade(t.id, { qty: left.qty });
+    let cur = await updateTrade(t.id, { qty: left.qty });
     await placeStop(rt, cur, left.qty, cur.stop_price!);
     if (cur.take_pct) await ensureTake(rt, cur, left);
+    await ensureCabImpulseCoreExitBreakEven(rt, cur);
+    cur = await tradeById(t.id) ?? cur;
     const q = await rt.ex.ticker(t.symbol, "normal").catch(() => null);
     const at = q && cur.entry_price ? movePct(cur.side, cur.entry_price, q.last) : null;
     await say([
@@ -752,6 +821,12 @@ export function createExecutor(deps: {
       return;
     }
     await event(rt.acct.id, t, "command", { ...cmd });
+    if (isCabImpulseBuy(t) && cmd.type === "move_stop") {
+      const coreExit = await cabImpulseCoreExitStatus(t);
+      if (coreExit?.coreExitAt) {
+        cabImpulseCoreExitState.set(t.id, { ...coreExit, movedByCommandAfter: true });
+      }
+    }
     if (reviewOnly) {
       await recordSourcePositionReview(rt, t, cmd);
       await done();
@@ -1021,6 +1096,7 @@ export function createExecutor(deps: {
       if (!(await hasEvent(cur.id, "opened"))) { await protect(rt, cur, true); return; }
       if (Math.abs(pos.qty - (cur.qty ?? 0)) > 1e-12) await updateTrade(cur.id, { qty: pos.qty });
       await ensureStop(rt, cur, pos);
+      await ensureCabImpulseCoreExitBreakEven(rt, (await tradeById(cur.id)) ?? cur);
       const kept = await keepLiquidationBeyondStop(rt, (await tradeById(cur.id))!, pos);
       if (!kept) return;
       if (kept.added > 0) {
@@ -1097,10 +1173,12 @@ export function createExecutor(deps: {
             return;
           }
           if (cur.status !== "open") return;
+          const cabCoreExit = isCabImpulseBuy(cur) ? await cabImpulseCoreExitStatus(cur) : null;
+          if (isCabImpulseBuy(cur) && (!cabCoreExit || cabCoreExit.coreExitAt !== null)) return;
           const stop = s.stop === null ? null : await protectAtOwnEntry(cur, s.stop * (await factorOf(cur)));
           if (stop !== null && cur.stop_price !== null &&
             (cur.side === "long" ? stop > cur.stop_price * 1.0005 : stop < cur.stop_price * 0.9995)) {
-            await replaceStop(rt, cur, stop, "source_sync");
+            await replaceStop(rt, cur, stop, "source_sync", { notify: !isCabImpulseBuy(cur) });
           }
         }).catch((e) => log("executor: source sync failed", e));
       }
