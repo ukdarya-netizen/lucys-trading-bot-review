@@ -35,7 +35,11 @@ type IntakeObservation = {
   accepted: boolean;
   reason: string | null;
 };
+type ActiveCommand = { source: Source; type: CommandIn["type"]; startedAt: number };
+type CommandOutcome = { at: number; source: Source; type: CommandIn["type"]; ok: boolean };
 const intakeObservations: IntakeObservation[] = [];
+const activeCommands = new Map<string, ActiveCommand>();
+const commandOutcomes: CommandOutcome[] = [];
 const INTAKE_OBSERVATION_LIMIT = 20_000;
 const INTAKE_OBSERVATION_WINDOW_MS = 24 * 60 * 60_000;
 
@@ -48,8 +52,39 @@ function noteIntake(source: Source | null, kind: IntakeObservation["kind"], acce
   intakeObservations.push({ at, source, kind, accepted, reason });
 }
 
+function noteCommandOutcome(source: Source, type: CommandIn["type"], ok: boolean): void {
+  const at = Date.now();
+  commandOutcomes.push({ at, source, type, ok });
+  while (commandOutcomes.length && (
+    commandOutcomes[0]!.at < at - INTAKE_OBSERVATION_WINDOW_MS ||
+    commandOutcomes.length >= INTAKE_OBSERVATION_LIMIT
+  )) commandOutcomes.shift();
+}
+
+function dispatchCommand(
+  executor: Executor,
+  source: Source,
+  command: CommandIn,
+  log: (message: string, extra?: unknown) => void,
+): void {
+  const key = `${source}:${command.commandId}`;
+  const startedAt = Date.now();
+  activeCommands.set(key, { source, type: command.type, startedAt });
+  void executor.onCommand(command).then(() => {
+    noteCommandOutcome(source, command.type, true);
+  }).catch((error) => {
+    noteCommandOutcome(source, command.type, false);
+    log("executor: command failed", error);
+  }).finally(() => {
+    activeCommands.delete(key);
+  });
+}
+
 /** Volatile intake telemetry; deliberately stores no request bodies, tokens, or identifiers. */
 export function getIntakeHealthSnapshot(now = Date.now()) {
+  while (commandOutcomes.length && commandOutcomes[0]!.at < now - INTAKE_OBSERVATION_WINDOW_MS) {
+    commandOutcomes.shift();
+  }
   const recent = intakeObservations.filter((event) =>
     event.kind === "signal" && event.at >= now - INTAKE_OBSERVATION_WINDOW_MS,
   );
@@ -60,12 +95,19 @@ export function getIntakeHealthSnapshot(now = Date.now()) {
       reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1);
     }
     let consecutiveRejected = 0;
-    for (let i = rows.length - 1; i >= 0 && !rows[i]!.accepted; i--) consecutiveRejected++;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i]!.accepted) break;
+      consecutiveRejected++;
+    }
+    let lastRejectedAt: number | null = null;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (!rows[i]!.accepted) { lastRejectedAt = rows[i]!.at; break; }
+    }
     return [source, {
       attempts24h: rows.length,
       rejected24h: rows.filter((row) => !row.accepted).length,
       consecutiveRejected,
-      lastRejectedAt: rows.findLast((row) => !row.accepted)?.at ?? null,
+      lastRejectedAt,
       reasons: [...reasons].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count),
     }];
   })) as Record<Source, {
@@ -78,6 +120,15 @@ export function getIntakeHealthSnapshot(now = Date.now()) {
   return {
     bySource,
     unclassifiedRejected24h: recent.filter((event) => event.source === null && !event.accepted).length,
+    commands: {
+      inFlight: [...activeCommands.values()].map((command) => ({
+        source: command.source,
+        type: command.type,
+        startedAt: new Date(command.startedAt).toISOString(),
+        ageMs: Math.max(0, now - command.startedAt),
+      })),
+      failed24h: commandOutcomes.filter((outcome) => !outcome.ok && outcome.at >= now - INTAKE_OBSERVATION_WINDOW_MS).length,
+    },
   };
 }
 
@@ -205,7 +256,7 @@ export function createIntakeHandler(executor: Executor, opts: { now?: () => numb
       const fresh = await inboxPut("command", `cmd:${p.value.commandId}`, p.value.sourceSignalId, body);
       noteIntake(source, "command", true);
       send(res, fresh ? 202 : 200, { stored: true, accepted: true, duplicate: !fresh, commandId: p.value.commandId });
-      if (fresh) void executor.onCommand(p.value).catch((e) => log("executor: command failed", e));
+      if (fresh) dispatchCommand(executor, source, p.value, log);
     } catch (e) {
       noteIntake(source, kind, false, "storage_unavailable");
       log("executor: intake failed", e);

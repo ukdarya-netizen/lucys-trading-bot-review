@@ -180,10 +180,12 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
       url = `${host}${path}?${new URLSearchParams(values).toString()}`;
     }
     health.requests += 1;
+    health.lastAttemptAt = Date.now();
     let res: Response;
     try {
       res = await doFetch(url, { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
     } catch (err) {
+      recordOutcome(false);
       const timeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
       throw new BingXError(`${method} ${path}: ${timeout ? "timeout" : "network error"}`, null, timeout ? "timeout" : "network");
     }
@@ -193,9 +195,11 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
       const diagnostic = path === "/openApi/swap/v2/quote/contracts"
         ? `; type=${(res.headers.get("content-type") ?? "unknown").replace(/[\r\n]/g, " ").slice(0, 40)}; chars=${text.length}; preview=${JSON.stringify(text.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 48))}`
         : "";
+      recordOutcome(false);
       throw new BingXError(`${method} ${path}: invalid JSON HTTP ${res.status}${diagnostic}`, null, res.status >= 500 ? "network" : "http");
     }
     if (body?.code !== 0) {
+      recordOutcome(false);
       const code = Number(body?.code ?? -1);
       const msg = String(body?.msg ?? "");
       if (code === 100410 || code === 100429 || code === 109429 || res.status === 429) {
@@ -210,6 +214,7 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
       health.lastError = { at: Date.now(), message: `${method} ${path}: ${body?.code} ${msg}`.trim().slice(0, 200) };
       throw new BingXError(`${method} ${path}: ${body?.code} ${msg}`.trim(), code, "exchange");
     }
+    recordOutcome(res.ok);
     return body.data;
   }
   async function syncClock(): Promise<void> {
@@ -217,30 +222,37 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     if (clockSyncInFlight) return clockSyncInFlight;
     const sync = (async () => {
       const sentAt = now();
+      health.requests += 1;
+      health.lastAttemptAt = sentAt;
       let res: Response;
       try {
         res = await doFetch(`${host}/openApi/swap/v2/server/time`, { method: "GET", signal: AbortSignal.timeout(TIMEOUT_MS) });
       } catch (err) {
+        recordOutcome(false);
         const timeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
         throw new BingXError(`GET /openApi/swap/v2/server/time: ${timeout ? "timeout" : "network error"}`, null, timeout ? "timeout" : "network");
       }
       const receivedAt = now();
       const roundTrip = receivedAt - sentAt;
       if (roundTrip < 0 || roundTrip > CLOCK_SYNC_MAX_RTT_MS) {
+        recordOutcome(false);
         throw new BingXError(`GET /openApi/swap/v2/server/time: round trip ${roundTrip}ms is too slow to sync safely`, null, "timeout");
       }
       const text = await res.text().catch(() => "");
       let body: any;
       try { body = parseLossless(text); } catch {
+        recordOutcome(false);
         throw new BingXError(`GET /openApi/swap/v2/server/time: HTTP ${res.status}`, null, res.status >= 500 ? "network" : "http");
       }
       const code = Number(body?.code ?? -1);
       const serverTime = Number(body?.data?.serverTime);
       if (!res.ok || code !== 0 || !Number.isFinite(serverTime) || serverTime <= 0) {
+        recordOutcome(false);
         const message = String(body?.msg ?? `HTTP ${res.status}`);
         throw new BingXError(`GET /openApi/swap/v2/server/time: ${code} ${message}`.trim(), Number.isFinite(code) ? code : null, res.status >= 500 ? "network" : "exchange");
       }
       clockOffsetMs = serverTime - (sentAt + receivedAt) / 2;
+      recordOutcome(true);
     })();
     clockSyncInFlight = sync;
     try {
@@ -251,12 +263,40 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
   }
   const blockedUntil = limiter.blockedUntil;
   // For Bot Health: requests, rate-limit hits per endpoint (times of the last hour), last refusal.
-  const health = { requests: 0, rateHits: new Map<string, number[]>(), lastError: null as { at: number; message: string } | null };
+  const health = {
+    requests: 0,
+    rateHits: new Map<string, number[]>(),
+    outcomes: [] as Array<{ at: number; ok: boolean }>,
+    lastAttemptAt: null as number | null,
+    lastSuccessAt: null as number | null,
+    lastError: null as { at: number; message: string } | null,
+  };
+  function recordOutcome(ok: boolean): void {
+    const at = Date.now();
+    health.outcomes.push({ at, ok });
+    while (health.outcomes.length && (
+      health.outcomes[0]!.at < at - 30 * 60_000 ||
+      health.outcomes.length > 20_000
+    )) health.outcomes.shift();
+    if (ok) health.lastSuccessAt = at;
+  }
   function stats() {
-    const hour = Date.now() - 3_600_000;
+    const now = Date.now();
+    const hour = now - 3_600_000;
     const rate = [...health.rateHits].map(([path, ts]) => ({ path, lastHour: ts.filter((t) => t > hour).length, lastAt: ts.length ? ts[ts.length - 1]! : null }))
       .filter((r) => r.lastHour > 0);
-    return { requests: health.requests, rate, lastError: health.lastError };
+    const recent = health.outcomes.filter((outcome) => outcome.at > now - 30 * 60_000);
+    const errors30m = recent.filter((outcome) => !outcome.ok).length;
+    return {
+      requests: health.requests,
+      rate,
+      lastError: health.lastError,
+      lastAttemptAt: health.lastAttemptAt,
+      lastSuccessAt: health.lastSuccessAt,
+      requests30m: recent.length,
+      errors30m,
+      errorRate30m: recent.length ? errors30m / recent.length : null,
+    };
   }
   const RATE_RETRY_MAX_MS = 30_000;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -352,15 +392,19 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
   }
 
   // ---- account ----
+  let lastBalanceSnapshot: { at: number; equity: number; available: number } | null = null;
   async function balance(p: Priority = "normal"): Promise<{ equity: number; available: number }> {
     const d = await call(p, "GET", "/openApi/swap/v3/user/balance");
     const rows: any[] = Array.isArray(d) ? d : Array.isArray(d?.balance) ? d.balance : d?.balance ? [d.balance] : [d];
     const row = rows.find((r) => r?.asset === marginAsset) ?? rows.find((r) => r?.asset === "USDT") ?? rows[0];
-    return { equity: num(row?.equity ?? row?.balance), available: num(row?.availableMargin) };
+    const value = { equity: num(row?.equity ?? row?.balance), available: num(row?.availableMargin) };
+    lastBalanceSnapshot = { at: Date.now(), ...value };
+    return value;
   }
+  let lastAllPositions: { at: number; rows: Position[] } | null = null;
   async function positions(symbol?: string, p: Priority = "normal"): Promise<Position[]> {
     const d = await call(p, "GET", "/openApi/swap/v2/user/positions", symbol ? { symbol: exSymbol(symbol) } : {});
-    return (Array.isArray(d) ? d : []).filter((r) => Math.abs(num(r.positionAmt)) > 0).map((r) => ({
+    const rows = (Array.isArray(d) ? d : []).filter((r) => Math.abs(num(r.positionAmt)) > 0).map((r) => ({
       symbol: str(r.symbol), positionId: str(r.positionId), positionSide: (str(r.positionSide) === "SHORT" ? "SHORT" : "LONG") as "LONG" | "SHORT",
       qty: Math.abs(num(r.positionAmt)), avgPrice: num(r.avgPrice),
       liquidationPrice: Number.isFinite(num(r.liquidationPrice)) && num(r.liquidationPrice) > 0 ? num(r.liquidationPrice) : null,
@@ -369,6 +413,8 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
       leverage: Number.isFinite(num(r.leverage)) ? num(r.leverage) : null,
       isolated: typeof r.isolated === "boolean" ? r.isolated : null,
     }));
+    if (symbol === undefined) lastAllPositions = { at: Date.now(), rows };
+    return rows;
   }
   /**
    * Hedge mode (LONG and SHORT apart) is required: every order names positionSide.
@@ -472,6 +518,19 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     const { at, all } = await fetchAllOpen(p);
     cacheSnapshot(new Set([...symbols.map(exSymbol), ...all.map((o) => o.symbol)]), at, all, PREFETCH_CACHE_MS);
   }
+  /** Last read-only snapshots from reconciliation; this never makes a network request. */
+  function observationSnapshot(symbols: string[]) {
+    return {
+      balance: lastBalanceSnapshot,
+      positions: lastAllPositions
+        ? { at: lastAllPositions.at, rows: lastAllPositions.rows }
+        : null,
+      openOrders: Object.fromEntries(symbols.map((symbol) => {
+        const snapshot = openCache.get(exSymbol(symbol));
+        return [exSymbol(symbol), snapshot ? { at: snapshot.at, rows: snapshot.list } : null];
+      })),
+    };
+  }
   async function cancelOrder(symbol: string, orderId: string, p: Priority = "protect"): Promise<void> {
     openCache.delete(exSymbol(symbol)); changedAt.set(exSymbol(symbol), Date.now());
     try { await call(p, "DELETE", "/openApi/swap/v2/trade/order", { symbol: exSymbol(symbol), orderId }); } catch (e) {
@@ -509,7 +568,7 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     await call(p, "POST", "/openApi/swap/v2/trade/positionMargin", { symbol: exSymbol(symbol), amount, type: 2, positionSide: side });
   }
 
-  return { env: opts.env, stats, contract, resolveSymbol, ticker, balance, positions, ensureHedgeMode, ensureIsolated, maxPositionValue, placeOrder, queryOrder, openOrders, prefetchOpenOrders, cancelOrder, history, closedPositions, addMargin, reduceMargin };
+  return { env: opts.env, stats, observationSnapshot, contract, resolveSymbol, ticker, balance, positions, ensureHedgeMode, ensureIsolated, maxPositionValue, placeOrder, queryOrder, openOrders, prefetchOpenOrders, cancelOrder, history, closedPositions, addMargin, reduceMargin };
 }
 
 export type BingX = ReturnType<typeof createBingX>;

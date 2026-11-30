@@ -14,6 +14,7 @@ import StrategiesPage from "./StrategiesPage";
 import SignalsPage from "./SignalsPage";
 import BotHealth from "./BotHealth";
 import { MainAccountToggles } from "@/components/SourceToggles";
+import { getBotHealthOverallStatus, type BotHealthCheck } from "@/lib/bot-health-status";
 
 // Owner 2026-11-03: the trading bot has two signal sources (CAB and Nihilist); the main pages
 // show both with one switch. The old bot's pages are gone from the site (owner: not needed).
@@ -40,12 +41,15 @@ export default function JournalLayout() {
   const { data: access, isLoading, error } = useGetJournalAccess({
     query: { queryKey: getGetJournalAccessQueryKey(), enabled: Boolean(isLoaded && isSignedIn), refetchInterval: 15000 }
   });
-  const security = useQuery({
-    queryKey: ["security-health"],
-    queryFn: () => api<{ level: "ok" | "warn" | "crit" }>("/journal/executor/security"),
+  const botHealth = useQuery({
+    queryKey: ["executor-health"],
+    queryFn: () => api<{ checks: BotHealthCheck[] }>("/journal/executor/health"),
     enabled: Boolean(isLoaded && isSignedIn && access?.authorized),
-    refetchInterval: 60_000,
+    refetchInterval: 15_000,
   });
+  const criticalHealth = botHealth.data
+    ? getBotHealthOverallStatus(botHealth.data.checks ?? []) === "critical"
+    : false;
 
   if (!isLoaded || (isSignedIn && isLoading)) {
     return (
@@ -120,7 +124,7 @@ export default function JournalLayout() {
                 <p className={`px-3 pb-1 text-[10px] uppercase tracking-wider text-muted-foreground ${i ? "pt-4" : ""}`}>{item.group}</p>
               )}
               <NavLink href={item.href} icon={item.icon} active={location === item.href} sub={item.sub}
-                alert={item.href === "/journal/health" && security.data?.level === "crit"}>{item.label}</NavLink>
+                alert={item.href === "/journal/health" && criticalHealth}>{item.label}</NavLink>
             </div>
           ))}
         </nav>
@@ -181,7 +185,7 @@ export default function JournalLayout() {
          <nav aria-label="Разделы дневника" className="cyber-mobile-nav md:hidden fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-border pb-[env(safe-area-inset-bottom)]">
           {NAV_ITEMS.map((item) => (
             <MobileNavLink key={item.href} href={item.href} active={location === item.href} icon={item.icon}
-              alert={item.href === "/journal/health" && security.data?.level === "crit"}>
+              alert={item.href === "/journal/health" && criticalHealth}>
               {item.short}
             </MobileNavLink>
           ))}
@@ -208,7 +212,7 @@ function SwitchLink({ href, active, testId, real = false, children }: {
 }
 
 function AlertBadge() {
-  return <span aria-label="Критический статус безопасности" className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-destructive text-[11px] font-black leading-none text-destructive-foreground">!</span>;
+  return <span aria-label="Критический статус Bot Health" className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-destructive text-[11px] font-black leading-none text-destructive-foreground">!</span>;
 }
 
 function MobileNavLink({ href, icon: Icon, active, alert, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; alert?: boolean; children: React.ReactNode }) {
