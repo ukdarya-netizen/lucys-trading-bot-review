@@ -2,26 +2,42 @@
 // then the bot, sources, BingX, trades that need attention, errors of 24 h and Telegram.
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertTriangle, CheckCircle2, Radio, Send, Server, XCircle } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Radio, Send, Server, ShieldAlert, XCircle } from "lucide-react";
 import { api } from "@/lib/subscriber-api";
 import { InboxLine, type InboxInfo } from "@/components/SourceSettings";
+import { BOT_HEALTH_STATUS_LABEL, getBotHealthOverallStatus, type BotHealthCheck, type BotHealthLevel } from "@/lib/bot-health-status";
 
 type Sync = { at: number | null; ok: boolean | null; error: string | null };
 type TradeRef = { id: number; accountId: string; source: string; symbol: string; side: string; status: string; since: string | null };
 type Health = {
   asOf: string; enabled: boolean; running: boolean; startedAt: string | null;
   reconcile: { at: string | null; ms: number | null; ok: boolean | null; error: string | null };
-  status: "green" | "yellow" | "red"; problems: Array<{ level: "red" | "yellow"; text: string }>;
+  checks?: BotHealthCheck[]; missingData?: string[];
+  security?: SecurityHealth;
   sources: Array<{ source: string; name: string; inbox: InboxInfo; open: number; sync: Sync }>;
   accounts: Array<{
     id: string; label: string; env: string; hedge: boolean | null;
     balance: { ok: true; equity: number; available: number } | { ok: false; error: string };
     requests: number; rate: Array<{ path: string; lastHour: number; lastAt: number | null }>; lastError: { at: number; message: string } | null;
+    connection: { lastAttemptAt: number | null; lastSuccessAt: number | null; requests30m: number; errors30m: number; errorRate30m: number | null };
   }>;
+  backgroundTasks: Array<{ name: string; intervalMs: number; lastAt: number | null; level: BotHealthLevel; detail: string }>;
   stuck: TradeRef[]; unannounced: TradeRef[];
   errors: Array<{ kind: string; text: string; n: number; lastAt: string | null; lastSymbol: string | null; lastMessage: string | null }>;
   failed: Array<{ reason: string; text: string; n: number }>;
   telegram: { pending: number; oldestPendingAt: string | null; failed24h: number; lastError: string | null; lastErrorAt: string | null; lastSentAt: string | null } | null;
+};
+type SecurityHealth = {
+  level: "ok" | "warn" | "crit";
+  reasons: string[];
+  sinceStart: string;
+  clerkSecretSet: boolean;
+  signingProvider: "Clerk";
+  rejected1h: number;
+  counts24h: Array<{ kind: string; label: string; count: number }>;
+  topIps24h: Array<{ ip: string; count: number; lastAt: string; kinds: string[] }>;
+  activeLocks: string[];
+  lastEvents: Array<{ at: string; label: string; ip: string; path: string; email?: string }>;
 };
 
 const when = (v: string | number | null) => (v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
@@ -47,6 +63,12 @@ const Row = ({ k, children }: { k: string; children: ReactNode }) => (
 const Ok = ({ ok, children }: { ok: boolean | null; children: ReactNode }) => (
   <span className={ok === null ? "text-muted-foreground" : ok ? "text-success" : "text-destructive"}>{children}</span>
 );
+const levelLabel: Record<BotHealthLevel, string> = { ok: "OK", warn: "WARN", crit: "CRITICAL" };
+const levelClass: Record<BotHealthLevel, string> = {
+  ok: "text-success",
+  warn: "text-amber-200",
+  crit: "text-destructive",
+};
 
 function TradeList({ rows }: { rows: TradeRef[] }) {
   return (
@@ -66,21 +88,42 @@ export default function BotHealth() {
   const q = useQuery({ queryKey: ["executor-health"], queryFn: () => api<Health>("/journal/executor/health"), refetchInterval: 15_000 });
   const h = q.data;
   if (!h) return <p className="text-sm text-muted-foreground">{q.error ? `Не удалось загрузить: ${(q.error as Error).message}` : "Загрузка…"}</p>;
-  const tone = h.status === "green" ? "border-success/50 bg-success/10" : h.status === "yellow" ? "border-amber-400/50 bg-amber-400/10" : "border-destructive/60 bg-destructive/10";
+  const checks = h.checks ?? [];
+  const overall = getBotHealthOverallStatus(checks);
+  const tone = overall === "ok" ? "border-success/50 bg-success/10" : overall === "degraded" ? "border-amber-400/50 bg-amber-400/10" : "border-destructive/60 bg-destructive/10";
+  const security = h.security;
   return (
     <div className="mx-auto max-w-6xl space-y-4" data-testid="bot-health">
       <section className={`border p-4 ${tone}`}>
         <p className="flex items-center gap-2 text-lg font-bold">
-          {h.status === "green" ? <CheckCircle2 className="h-5 w-5 text-success" /> : h.status === "yellow" ? <AlertTriangle className="h-5 w-5 text-amber-300" /> : <XCircle className="h-5 w-5 text-destructive" />}
-          {h.status === "green" ? "Всё в порядке" : h.status === "yellow" ? "Работает, есть замечания" : "Есть проблема"}
+          {overall === "ok" ? <CheckCircle2 className="h-5 w-5 text-success" /> : overall === "degraded" ? <AlertTriangle className="h-5 w-5 text-amber-300" /> : <XCircle className="h-5 w-5 text-destructive" />}
+          {BOT_HEALTH_STATUS_LABEL[overall]}
         </p>
-        {h.problems.length > 0 && (
-          <ul className="mt-2 space-y-1 text-sm">
-            {h.problems.map((p, i) => <li key={i} className={p.level === "red" ? "text-destructive" : "text-amber-200"}>• {p.text}</li>)}
-          </ul>
-        )}
-        <p className="mt-2 text-xs text-muted-foreground">Обновляется каждые 15 с · {when(h.asOf)}</p>
+        <p className="mt-2 text-xs text-muted-foreground">Обновляется каждые 15 с · {when(h.asOf)} · уровни: OK / DEGRADED / CRITICAL</p>
       </section>
+
+      <Card icon={<Activity className="h-4 w-4 text-primary" />} title="11 контрольных критериев">
+        <div className="grid gap-3 md:grid-cols-2">
+          {checks.map((check) => (
+            <div key={check.id} className="border border-border p-3 text-sm">
+              <p className={`font-bold ${levelClass[check.level]}`}>{levelLabel[check.level]} · {check.title}</p>
+              <p className="mt-1">{check.summary}</p>
+              {check.details.length > 0 && (
+                <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                  {check.details.map((detail, index) => <li key={index}>• {detail}</li>)}
+                </ul>
+              )}
+              {check.missingData?.map((item, index) => <p key={index} className="mt-1 text-xs text-amber-200">Нет данных: {item}</p>)}
+            </div>
+          ))}
+        </div>
+        {(h.missingData?.length ?? 0) > 0 && (
+          <div className="border-t border-border pt-2 text-xs text-muted-foreground">
+            <p className="font-semibold">Ограничения источников данных</p>
+            {h.missingData?.map((item, index) => <p key={index}>• {item}</p>)}
+          </div>
+        )}
+      </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card icon={<Activity className="h-4 w-4 text-primary" />} title="Торговый бот">
@@ -162,6 +205,55 @@ export default function BotHealth() {
             </div>
           )}
         </>}
+      </Card>
+
+      <Card icon={<ShieldAlert className="h-4 w-4 text-primary" />} title="Безопасность">
+        {security ? (
+          <>
+            <div className={`border p-3 text-sm ${
+              security.level === "crit" ? "border-destructive/60 bg-destructive/10"
+                : security.level === "warn" ? "border-amber-400/50 bg-amber-400/10"
+                  : "border-success/50 bg-success/10"
+            }`}>
+              <p className="font-bold">
+                {security.level === "crit" ? "CRITICAL" : security.level === "warn" ? "Есть замечания" : "Активных угроз не выявлено"}
+              </p>
+              {security.reasons.map((reason) => <p key={reason} className="mt-1">{reason}</p>)}
+            </div>
+            <Row k="Подпись входа">Clerk</Row>
+            <Row k="Секрет проверки Clerk задан">{security.clerkSecretSet ? "да" : "нет"}</Row>
+            <Row k="Отклонено за 1 час">{security.rejected1h}</Row>
+            <div className="border-t border-border pt-2 text-sm">
+              <p className="font-semibold">По видам за 24 часа</p>
+              {security.counts24h.map((item) => (
+                <Row key={item.kind} k={item.label}>{item.count}</Row>
+              ))}
+            </div>
+            <div className="border-t border-border pt-2 text-sm">
+              <p className="font-semibold">Топ IP за 24 часа</p>
+              {security.topIps24h.length
+                ? security.topIps24h.map((item) => (
+                    <Row key={item.ip} k={item.ip}>{item.count} · {when(item.lastAt)}</Row>
+                  ))
+                : <p className="mt-1 text-muted-foreground">Отказов нет.</p>}
+            </div>
+            <div className="border-t border-border pt-2 text-sm">
+              <p className="font-semibold">Последние события</p>
+              {security.lastEvents.length
+                ? security.lastEvents.map((item, index) => (
+                    <div key={`${item.at}-${index}`} className="border-t border-border py-1.5 first:border-t-0">
+                      <p>{item.label} · {item.ip} · {when(item.at)}</p>
+                      <p className="break-all text-xs text-muted-foreground">{item.path}{item.email ? ` · ${item.email}` : ""}</p>
+                    </div>
+                  ))
+                : <p className="mt-1 text-muted-foreground">Событий пока нет.</p>}
+            </div>
+            {security.activeLocks.map((lock) => <p key={lock} className="text-sm text-destructive">{lock}</p>)}
+            <p className="text-xs text-muted-foreground">
+              Счётчики обнуляются при деплое · с {when(security.sinceStart)}
+            </p>
+          </>
+        ) : <p className="text-sm text-muted-foreground">Нет данных.</p>}
       </Card>
     </div>
   );

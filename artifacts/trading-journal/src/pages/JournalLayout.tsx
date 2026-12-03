@@ -1,26 +1,33 @@
 import { Switch, Route, Link, Redirect, useLocation } from "wouter";
 import { useAuth, useClerk, useUser } from "@clerk/react";
 import { HeartPulse, LogOut, LayoutDashboard, List, History, ShieldAlert, Terminal, Wallet, Target, Database, Activity, FlaskConical, Users, UserRound, SlidersHorizontal, Archive, Crosshair, ChevronDown, ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/subscriber-api";
 import { BrandLockup, BrandMark } from "@/components/brand";
 import JournalSubscribers from "./JournalSubscribers";
-import SubscriberCabinet from "./SubscriberCabinet";
+import SubscriberApp from "./subscriber/SubscriberApp";
 import { useGetJournalAccess, getGetJournalAccessQueryKey } from "@workspace/api-client-react";
 import TradeOverview from "./TradeOverview";
 import TradePositions from "./TradePositions";
 import TradeHistory from "./TradeHistory";
 import StrategiesPage from "./StrategiesPage";
+import SignalsPage from "./SignalsPage";
 import BotHealth from "./BotHealth";
 import { MainAccountToggles } from "@/components/SourceToggles";
+import { getBotHealthOverallStatus, type BotHealthCheck } from "@/lib/bot-health-status";
 
 // Owner 2026-11-03: the trading bot has two signal sources (CAB and Nihilist); the main pages
 // show both with one switch. The old bot's pages are gone from the site (owner: not needed).
 const NAV_ITEMS = [
-  { group: "Торговля", href: "/journal/overview", label: "Обзор", short: "Обзор", sub: "результат CAB и Нигилиста", icon: LayoutDashboard },
+  // Owner 2026-11-17 («не дублировать, логично и понятно»): two questions, two pages — «Стратегии» (what each
+  // strategy gives on every signal, to choose; the start page) and «Мой результат» (what the bot really did on the
+  // accounts). Then the trades themselves, then settings.
+  { group: "Торговля", href: "/journal/bots", label: "Стратегии", short: "Стратегии", sub: "сколько даёт каждая стратегия — для выбора", icon: SlidersHorizontal },
+  { group: "Торговля", href: "/journal/overview", label: "Мой результат", short: "Результат", sub: "что бот реально сделал на счетах", icon: LayoutDashboard },
   { group: "Торговля", href: "/journal/positions", label: "Позиции", short: "Позиции", sub: "открытые сейчас", icon: Crosshair },
   { group: "Торговля", href: "/journal/trades", label: "История", short: "История", sub: "закрытые и не открытые", icon: History },
-  { group: "Управление", href: "/journal/bots", label: "CAB и Нигилист", short: "Боты", sub: "размер, стратегия, BTC", icon: SlidersHorizontal },
-  { group: "Управление", href: "/journal/my-bot", label: "Мой кабинет", short: "Кабинет", sub: "вкл/выкл торговли", icon: UserRound },
+  { group: "Торговля", href: "/journal/signals", label: "Сигналы", short: "Сигналы", sub: "приходят ли и что сделал бот", icon: Activity },
+  { group: "Управление", href: "/journal/my-bot", label: "Мой кабинет", short: "Кабинет", sub: "торговля, стратегия, BTC", icon: UserRound },
   { group: "Управление", href: "/journal/health", label: "Bot Health", short: "Health", sub: "работает ли бот, ошибки", icon: HeartPulse },
   { group: "Люди", href: "/journal/subscribers", label: "Подписчики", short: "Подписчики", sub: "заявки, сроки, боты", icon: Users },
 ] as const;
@@ -34,6 +41,15 @@ export default function JournalLayout() {
   const { data: access, isLoading, error } = useGetJournalAccess({
     query: { queryKey: getGetJournalAccessQueryKey(), enabled: Boolean(isLoaded && isSignedIn), refetchInterval: 15000 }
   });
+  const botHealth = useQuery({
+    queryKey: ["executor-health"],
+    queryFn: () => api<{ checks: BotHealthCheck[] }>("/journal/executor/health"),
+    enabled: Boolean(isLoaded && isSignedIn && access?.authorized),
+    refetchInterval: 15_000,
+  });
+  const criticalHealth = botHealth.data
+    ? getBotHealthOverallStatus(botHealth.data.checks ?? []) === "critical"
+    : false;
 
   if (!isLoaded || (isSignedIn && isLoading)) {
     return (
@@ -50,7 +66,7 @@ export default function JournalLayout() {
     return <div className="min-h-screen bg-background flex items-center justify-center p-4">
       <div className="max-w-md w-full border border-border bg-card p-8 space-y-5">
         <ShieldAlert className="w-10 h-10 text-primary" />
-        <h1 className="text-xl font-bold uppercase">Личный дневник</h1>
+        <h1 className="text-xl font-bold uppercase">Торговый дневник</h1>
         <p className="text-sm text-muted-foreground">Данные сделок доступны только владельцу после входа.</p>
         <Link href="/sign-in" className="block bg-primary text-primary-foreground text-center p-3 uppercase text-sm font-bold">Войти</Link>
       </div>
@@ -86,10 +102,10 @@ export default function JournalLayout() {
     );
   }
 
-  // Everyone who is not the owner gets the subscriber cabinet (request,
-  // approval wait, key, strategy, start/stop).
+  // Everyone who is not the owner gets the subscriber app (owner 2026-11-06): the cabinet page while
+  // not approved; once approved — Обзор, Позиции, История, Кабинет about their own account only.
   if (!access.authorized) {
-    return <SubscriberCabinet />;
+    return <SubscriberApp />;
   }
 
   const current = ALL_ITEMS.find((item) => item.href === location) ??
@@ -107,7 +123,8 @@ export default function JournalLayout() {
               {(i === 0 || NAV_ITEMS[i - 1]!.group !== item.group) && (
                 <p className={`px-3 pb-1 text-[10px] uppercase tracking-wider text-muted-foreground ${i ? "pt-4" : ""}`}>{item.group}</p>
               )}
-              <NavLink href={item.href} icon={item.icon} active={location === item.href} sub={item.sub}>{item.label}</NavLink>
+              <NavLink href={item.href} icon={item.icon} active={location === item.href} sub={item.sub}
+                alert={item.href === "/journal/health" && criticalHealth}>{item.label}</NavLink>
             </div>
           ))}
         </nav>
@@ -153,6 +170,7 @@ export default function JournalLayout() {
 
           <Switch>
              <Route path="/journal/overview" component={TradeOverview} />
+             <Route path="/journal/signals" component={SignalsPage} />
              <Route path="/journal/positions" component={TradePositions} />
              <Route path="/journal/trades" component={TradeHistory} />
              <Route path="/journal/bots" component={StrategiesPage} />
@@ -161,12 +179,13 @@ export default function JournalLayout() {
              <Route path="/journal/health" component={BotHealth} />
              <Route path="/journal/subscribers" component={JournalSubscribers} />
              <Route path="/journal/my-bot">{() => <div className="mx-auto max-w-3xl space-y-4"><MainAccountToggles /></div>}</Route>
-             <Route><Redirect to="/journal/overview" /></Route>
+             <Route><Redirect to="/journal/bots" /></Route>
           </Switch>
         </div>
          <nav aria-label="Разделы дневника" className="cyber-mobile-nav md:hidden fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-border pb-[env(safe-area-inset-bottom)]">
           {NAV_ITEMS.map((item) => (
-            <MobileNavLink key={item.href} href={item.href} active={location === item.href} icon={item.icon}>
+            <MobileNavLink key={item.href} href={item.href} active={location === item.href} icon={item.icon}
+              alert={item.href === "/journal/health" && criticalHealth}>
               {item.short}
             </MobileNavLink>
           ))}
@@ -192,7 +211,11 @@ function SwitchLink({ href, active, testId, real = false, children }: {
   );
 }
 
-function MobileNavLink({ href, icon: Icon, active, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; children: React.ReactNode }) {
+function AlertBadge() {
+  return <span aria-label="Критический статус Bot Health" className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-destructive text-[11px] font-black leading-none text-destructive-foreground">!</span>;
+}
+
+function MobileNavLink({ href, icon: Icon, active, alert, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; alert?: boolean; children: React.ReactNode }) {
   return (
     <Link
       href={href}
@@ -200,12 +223,12 @@ function MobileNavLink({ href, icon: Icon, active, children }: { href: string; i
       className={`flex min-h-16 min-w-[68px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium ${active ? "text-primary" : "text-muted-foreground"}`}
     >
       <Icon className="w-5 h-5" />
-      {children}
+      <span className="flex items-center">{children}{alert && <AlertBadge />}</span>
     </Link>
   );
 }
 
-function NavLink({ href, icon: Icon, active, sub, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; sub?: string; children: React.ReactNode }) {
+function NavLink({ href, icon: Icon, active, sub, alert, children }: { href: string; icon: typeof LayoutDashboard; active: boolean; sub?: string; alert?: boolean; children: React.ReactNode }) {
   return (
     <Link
       href={href}
@@ -217,7 +240,7 @@ function NavLink({ href, icon: Icon, active, sub, children }: { href: string; ic
     >
       <Icon className="w-4 h-4 mr-3 mt-0.5 shrink-0" />
       <span className="flex min-w-0 flex-col">
-        <span>{children}</span>
+        <span className="flex items-center">{children}{alert && <AlertBadge />}</span>
         {sub && <span className={`text-xs font-normal ${active ? "text-primary/60" : "text-muted-foreground/60"}`}>{sub}</span>}
       </span>
     </Link>

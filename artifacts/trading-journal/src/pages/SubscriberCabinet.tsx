@@ -1,11 +1,15 @@
+import { TradeWarnings } from "@/components/TradeWarnings";
 import { useState, type ReactNode } from "react";
+import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, money, nhDatasets, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
 import { useClerk } from "@clerk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, KeyRound, LogOut, Play, ShieldX, Square, Target } from "lucide-react";
 import { BrandLockup } from "@/components/brand";
+import { BotBrand, BOT_BRAND_NAMES, BOT_SOURCES, type BotSource } from "@/components/BotBrand";
 import { StrategyPicker, type StrategyChoices } from "@/components/strategy-picker";
-import { BtcCard, defaultBtc, type BtcSettings } from "@/components/BtcCard";
-import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
+import { BtcMmSettings, type BtcMm, type BtcMmFamily } from "@/components/BtcMm";
+import { StrategySection } from "@/components/StrategyCard";
+import { NihilistSideSettings, type NihilistSettings, type NihilistStrategyChoice } from "@/components/NihilistSideSettings";
 import { formatPercent, formatUsdt, inPeriod, summarize, toneClass, closeReasonGroup } from "@/lib/performance";
 import {
   api, ApiFailure, positionSettingsText, runtimeText,
@@ -134,16 +138,45 @@ function KeyStep({ sub, keysConfigured, onChanged }: { sub: Subscription; keysCo
   );
 }
 
-type SourcesInfo = { chosen: string[]; available: { cab: boolean; nihilist: boolean }; nihilistStrategy: { id: string; label: string } };
+type SourcesInfo = {
+  chosen: string[]; available: { cab: boolean; nihilist: boolean; btc?: boolean };
+  nihilistStrategy: { id: string; label: string };
+  nihilistSettings: NihilistSettings; nihilistStrategies: NihilistStrategyChoice[];
+};
 
-/** How trades are led (owner 2026-11-03): one tab per chosen bot — its strategy and Bitcoin in its trades, same look as the owner's «Стратегии». */
+/** How trades are led (owner 2026-11-03): one tab per chosen bot — its strategy, same look as the owner's «Стратегии». 2026-11-14: Bitcoin Margin Master — its own tab. */
 function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices: StrategyChoices; onChanged: () => void }) {
+  const client = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const sources = (["cab", "nihilist"] as const).filter((s) => sub.tradeSources.includes(s));
-  const [tab, setTab] = useState<"cab" | "nihilist">(sources[0] ?? "cab");
+  // Owner 2026-11-06: the subscriber chooses by the numbers — each card shows what that way of leading
+  // gave on the bot's real signals, at the subscriber's own size.
+  const [days, setDays] = useState(60);
+  const cabRep = useCabReport(days);
+  const nhRep = useNihilistReport();
+  const m = money(sub.positionSettings, sub.tradingAccount);
+  const cabResults = (id: string) => {
+    const r = cabRep.data;
+    if (!r) return null;
+    if (id === "patterns") {
+      return (
+        <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
+          {CAB_PATTERNS.map(([pid, pname]) => (
+            <span key={pid} className="block">
+              <b>{pname}</b>
+              {CAB_EXITS.map(([e, label]) => <ResultLine key={e} name={label} s={r.byPattern?.[pid]?.[e]} m={m} />)}
+            </span>
+          ))}
+        </span>
+      );
+    }
+    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Все паттерны" s={r.exits?.[id]} m={m} /></span>;
+  };
+  const sources = BOT_SOURCES.filter((s) => sub.tradeSources.includes(s));
+  const [tab, setTab] = useState<BotSource>(sources[0] ?? "cab");
   const active = sources.includes(tab) ? tab : sources[0] ?? "cab";
-  const info = useQuery({ queryKey: ["me-sources"], queryFn: () => api<SourcesInfo>("/me/sources") });
-  const btc = useQuery({ queryKey: ["me-btc"], queryFn: () => api<{ settings: BtcSettings[]; maxLeverage: number }>("/me/btc-settings") });
+  const info = useQuery({ queryKey: ["me-sources"], queryFn: () => api<SourcesInfo>("/me/sources"), refetchInterval: 15_000 });
+  const btc = useQuery({ queryKey: ["me-btcmm"], queryFn: () => api<{ settings: BtcMm; maxLeverage: number; families: BtcMmFamily[] }>("/me/btcmm-settings"),
+    enabled: sources.includes("btc") });
   const choose = useMutation({
     mutationFn: (choice: { strategy: string; patternExit?: string; patterns?: string[] }) =>
       api("/me/strategy", { method: "POST", body: choice }),
@@ -151,45 +184,71 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
     onError: (e) => setError(e instanceof ApiFailure ? e.message : "Не удалось выбрать"),
   });
   const unit = sub.tradingAccount === "real" ? "USDT" : "VST";
-  const ps = sub.positionSettings;
-  const nh = info.data?.nihilistStrategy ?? null;
   return (
     <Step n={4} title="Как вести сделки" done={Boolean(sub.strategyText) || !sub.tradeSources.includes("cab")}>
       {sources.length > 1 && (
         <div role="tablist" className="mb-4 flex gap-1 border-b border-border">
           {sources.map((s) => (
             <button key={s} role="tab" type="button" aria-selected={active === s} onClick={() => setTab(s)}
-              className={`-mb-px min-h-11 border border-b-0 px-5 text-sm font-bold ${active === s ? "border-border bg-background" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-              {s === "cab" ? "CAB" : "Нигилист"}
+              className={`-mb-px flex min-h-14 min-w-0 flex-1 items-center justify-center border border-b-0 px-2 sm:px-5 ${active === s ? "border-border bg-background" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+              <BotBrand source={s} size="sm" />
             </button>
           ))}
         </div>
       )}
       <div className="space-y-4">
         {active === "cab" ? (
-          <StrategySection title="Как вести сделки CAB" current={sub.strategyText ?? null}>
-            <StrategyPicker
+          <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.cab}`} current={sub.strategyText ?? null}>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-grid grid-cols-4 border border-border">
+                {CAB_PERIODS.map(([n, label]) => (
+                  <button key={n} type="button" aria-pressed={days === n} onClick={() => setDays(n)}
+                    className={`min-h-10 px-2 text-xs font-bold sm:px-3 ${days === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
+                ))}
+              </div>
+              <span className="text-xs text-muted-foreground">
+                {cabRep.isLoading ? "Считается…" : cabRep.error ? (cabRep.error as Error).message
+                  : cabRep.data ? `Реальные сигналы ${BOT_BRAND_NAMES.cab} ${d8(cabRep.data.from)} — ${d8(cabRep.data.to)}, закрытых ${cabRep.data.trades}` : ""}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Под каждой стратегией — что она дала бы на всех сигналах бота при вашем размере ({m.size}), с комиссиями, без реинвеста.
+              «Устойчиво» — в плюсе в обеих половинах периода. Поменяете размер — цифры пересчитаются.
+            </p>
+            <StrategyPicker extra={cabResults}
               value={{ strategy: sub.strategy, patternExit: sub.patternExit, patterns: sub.patterns }}
               choices={choices} disabled={sub.tradingEnabled} pending={choose.isPending}
               onSave={(choice) => choose.mutate(choice)} />
             {sub.tradingEnabled && <p className="text-xs text-muted-foreground">Стратегию можно сменить после остановки торговли.</p>}
           </StrategySection>
+        ) : active === "btc" ? (
+          btc.data ? <BtcMmSettings saved={btc.data.settings} families={btc.data.families} maxLeverage={btc.data.maxLeverage}
+            savePath="/me/btcmm-settings" onSaved={() => { void btc.refetch(); onChanged(); }} equity={null} asset={unit} />
+            : <p role="status" className="text-sm text-muted-foreground">{btc.error ? `Не удалось загрузить настройки: ${(btc.error as Error).message}` : "Загрузка настроек Bitcoin Margin Master…"}</p>
         ) : (
-          <StrategySection title="Как вести сделки Нигилиста" current={nh?.label ?? null}>
-            <p className="text-sm text-muted-foreground">Стратегию для сигналов Нигилиста выбирает владелец — она одна для всех.</p>
-            {nh && <div className="grid gap-3 sm:grid-cols-2">
-              <StrategyCard index={1} label={nh.label} description={NIHILIST_DESCRIPTIONS[nh.id]} saved active disabled />
-            </div>}
-          </StrategySection>
-        )}
-        {btc.data && (
-          <BtcCard key={active} title={`Биткоин (BTC) в сделках ${active === "cab" ? "CAB" : "Нигилиста"}`}
-            saved={btc.data.settings.find((b) => b.source === active) ?? defaultBtc(active)} maxLeverage={btc.data.maxLeverage}
-            savePath="/me/btc-settings" onSaved={() => void btc.refetch()}
-            otherMargin={ps.allocationMode === "amount" ? ps.allocationValue : null}
-            otherText={ps.allocationMode === "percent" ? `${ps.allocationValue}% от баланса` : `${ps.allocationValue} ${unit}`}
-            equity={null} asset={unit}
-            note={active === "cab" ? "Ведение BTC — по правилам CAB для BTC при любой стратегии." : "Ведение BTC — по стратегии Нигилиста выше."} />
+          info.data?.nihilistSettings ? <NihilistSideSettings saved={info.data.nihilistSettings}
+            strategies={info.data.nihilistStrategies} savePath="/me/nihilist-sides"
+            onSaved={(settings) => {
+              client.setQueryData<SourcesInfo>(["me-sources"], (old) => old ? { ...old, nihilistSettings: settings } : old);
+              void info.refetch(); onChanged();
+            }}
+            extra={(strategy, side) => {
+                  const ds = nhDatasets(nhRep.data).find((x) => x.name === "live") ?? null;
+                  const hist = nhDatasets(nhRep.data).find((x) => x.name === "history") ?? null;
+                  const group = side === "long" ? "long_filtered" : "short";
+                  const line = (d: typeof ds) => d?.groups?.[group]?.find((x) => x.id === strategy)?.stats;
+                  if (!ds && !hist) return null;
+                  return (
+                    <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
+                      {ds && <><span className="block text-muted-foreground">Реальные сигналы {d8(ds.from)} — {d8(ds.to)}</span>
+                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(ds)} m={m} /></>}
+                      {hist && <><span className="block pt-1 text-muted-foreground">Бэктест {d8(hist.from)} — {d8(hist.to)}</span>
+                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(hist)} m={m} /></>}
+                    </span>
+                  );
+            }} /> : <p role="status" className="text-sm text-muted-foreground">
+              {info.error ? `Не удалось загрузить настройки: ${(info.error as Error).message}` : "Загрузка настроек Нигилиста…"}
+            </p>
         )}
       </div>
       {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
@@ -226,6 +285,7 @@ function SizeStep({ sub, choices, onChanged }: { sub: Subscription; choices: Pos
   return (
     <Step n={5} title="Размер сделки" done={!changed}>
       <div className="space-y-5">
+        {sub.tradeSources.includes("btc") && <p className="text-xs text-muted-foreground">Для {BOT_BRAND_NAMES.cab} и {BOT_BRAND_NAMES.nihilist}. У {BOT_BRAND_NAMES.btc} своя сумма, плечо и запас — во вкладке бота выше.</p>}
         <div className="space-y-2">
           <p className="text-xs font-bold uppercase text-muted-foreground">Сколько своих денег в одну сделку</p>
           <Segmented value={mode} disabled={locked} onChange={(next) => { setMode(next); setValue(next === "percent" ? "1" : "10"); }}
@@ -237,7 +297,7 @@ function SizeStep({ sub, choices, onChanged }: { sub: Subscription; choices: Pos
           </div>
           <p className={`text-xs ${valid ? "text-muted-foreground" : "text-destructive"}`}>{example}</p>
         </div>
-        <p className="text-xs text-muted-foreground">Плечо 10x и изолированная маржа — всегда. Если ликвидация оказывается раньше стопа, бот доливает маржу. У BTC своё плечо и размер — в шаге «Как вести сделки».</p>
+        <p className="text-xs text-muted-foreground">Плечо 10x и изолированная маржа — всегда. Если ликвидация оказывается раньше стопа, бот доливает маржу; когда стоп переносится в безубыток, долитое выводится обратно. У BTC своё плечо и размер — в шаге «Как вести сделки».</p>
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => { setMessage(null); save.mutate(); }}
             disabled={locked || !valid || !changed || save.isPending}
@@ -321,7 +381,7 @@ function TradingStep({ sub, onChanged }: { sub: Subscription; onChanged: () => v
           <Play className="h-4 w-4" /> Старт
         </button>
       )}
-      {!ready && !sub.tradingEnabled && <p className="mt-3 text-xs text-muted-foreground">Сначала ключ (шаг 2) и стратегия CAB (шаг 4).</p>}
+      {!ready && !sub.tradingEnabled && <p className="mt-3 text-xs text-muted-foreground">Сначала ключ (шаг 2) и стратегия {BOT_BRAND_NAMES.cab} (шаг 4).</p>}
       <p className="mt-4 text-xs text-muted-foreground">
         {sub.tradingAccount === "real"
           ? <b className="text-destructive">Торговля идёт на РЕАЛЬНОМ счёте BingX. </b>
@@ -334,58 +394,15 @@ function TradingStep({ sub, onChanged }: { sub: Subscription; onChanged: () => v
 }
 
 /** The person's results in the trading bot, by signal source (owner 2026-11-03). */
-function Results() {
-  const q = useQuery({
-    queryKey: ["me-results"],
-    queryFn: () => api<{ trades: Array<{ source: string; symbol: string; side: string; status: string; closeText: string | null; pnl: number | null; pnlPct: number | null; closedAt: string | null }> }>("/me/results"),
-    refetchInterval: 30_000,
-  });
-  const [src, setSrc] = useState<"all" | "cab" | "nihilist">("all");
-  const all = q.data?.trades ?? [];
-  const trades = src === "all" ? all : all.filter((t) => t.source === src);
-  const closed = trades.filter((t) => t.status === "closed" && t.pnl !== null);
-  const net = closed.reduce((x, t) => x + (t.pnl ?? 0), 0);
-  const wins = closed.filter((t) => (t.pnl ?? 0) > 0).length;
-  const open = trades.filter((t) => t.status !== "closed").length;
-  return (
-    <section className="border border-border bg-card p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-bold">Мои результаты</h2>
-        <div className="inline-grid grid-cols-3 border border-border">
-          {([["all", "Оба"], ["cab", "CAB"], ["nihilist", "Нигилист"]] as const).map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={src === id} onClick={() => setSrc(id)}
-              className={`min-h-10 px-3 text-xs font-bold ${src === id ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
-          ))}
-        </div>
-      </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div><p className="text-[11px] uppercase text-muted-foreground">Результат</p><p className={`mt-1 text-2xl font-bold tabular ${toneClass(closed.length ? net : null)}`}>{closed.length ? formatUsdt(net) : "—"}</p></div>
-        <div><p className="text-[11px] uppercase text-muted-foreground">В плюс</p><p className="mt-1 text-2xl font-bold tabular">{closed.length ? `${Math.round((wins / closed.length) * 100)}%` : "—"}</p></div>
-        <div><p className="text-[11px] uppercase text-muted-foreground">Закрыто</p><p className="mt-1 text-2xl font-bold tabular">{closed.length}</p></div>
-        <div><p className="text-[11px] uppercase text-muted-foreground">Открыто</p><p className="mt-1 text-2xl font-bold tabular">{open}</p></div>
-      </div>
-      {closed.length > 0 && (
-        <ul className="mt-4 border border-border">
-          {closed.slice(0, 10).map((t, i) => (
-            <li key={i} className="flex justify-between gap-3 border-t border-border/70 px-3 py-2 text-sm first:border-t-0">
-              <span className="truncate"><b>{t.symbol.replace(/USDT$/, "")}</b> <span className={t.side === "long" ? "text-success" : "text-destructive"}>{t.side === "long" ? "лонг" : "шорт"}</span>
-                <span className="text-muted-foreground"> · {t.source === "cab" ? "CAB" : "Нигилист"} · {t.closeText ?? ""}</span></span>
-              <span className={`font-bold tabular ${toneClass(t.pnl)}`}>{formatUsdt(t.pnl)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
 /**
  * The cabinet itself (key, strategy, size, start/stop, results). `embedded`
  * renders it inside the owner's journal ("Мой кабинет") without the
  * subscriber page shell; the owner is approved automatically by the API.
  */
-export function SubscriberCabinetBody({ embedded = false }: { embedded?: boolean }) {
-  const Wrap = embedded ? EmbeddedShell : Shell;
+export function SubscriberCabinetBody({ embedded = false, inApp = false }: { embedded?: boolean; inApp?: boolean }) {
+  // inApp (owner 2026-11-06): an approved subscriber's "Кабинет" tab inside the subscriber app —
+  // no page shell, no owner note, results live on Обзор/История instead.
+  const Wrap = embedded || inApp ? EmbeddedShell : Shell;
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["me-subscription"],
@@ -410,7 +427,7 @@ export function SubscriberCabinetBody({ embedded = false }: { embedded?: boolean
   }
   return (
     <Wrap>
-      {embedded ? (
+      {inApp ? null : embedded ? (
         <p className="border border-primary/30 bg-primary/5 p-4 text-sm">
           Ниже — кабинет так, как его видят подписчики: отдельный счёт со своим ключом BingX, не основной.
         </p>
@@ -422,13 +439,14 @@ export function SubscriberCabinetBody({ embedded = false }: { embedded?: boolean
       )}
       <SubscriptionBanner sub={sub} />
       <TelegramLink sub={sub} bot={telegramBot} onChanged={refresh} />
+      <TradeWarnings />
       <AccountStep sub={sub} onChanged={refresh} />
       <KeyStep sub={sub} keysConfigured={keysConfigured} onChanged={refresh} />
       <SourcesStep sub={sub} onChanged={refresh} />
       <StrategyStep sub={sub} choices={strategyChoices} onChanged={refresh} />
       <SizeStep key={`${sub.tradingAccount}:${JSON.stringify(sub.positionSettings)}`} sub={sub} choices={positionChoices} onChanged={refresh} />
       <TradingStep sub={sub} onChanged={refresh} />
-      <Results />
+      {/* Owner 2026-11-17: results live in «Мой результат» only (one account at a time, with its money) — not repeated here. */}
       <p className="flex items-center gap-2 text-xs text-muted-foreground"><KeyRound className="h-3.5 w-3.5" />Ключ хранится зашифрованным и никому не показывается, включая владельца.</p>
     </Wrap>
   );
@@ -448,9 +466,10 @@ const untilText = (s: string | null) =>
 /** Subscription term (owner 2026-11-03, as CAB): a month per approval. */
 function SubscriptionBanner({ sub }: { sub: Subscription }) {
   const until = untilText(sub.subscribedUntil);
+  if (sub.isOwner) return null; // the owner's access never ends: no date (owner 2026-11-09)
   if (sub.subscriptionEnded) {
     return <p className="border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
-      Подписка закончилась {until} — торговля остановлена. Чтобы продолжить, продлите подписку у владельца.</p>;
+      Подписка закончилась {until} — бот отключён от вашего API, торговля и сопровождение позиций остановлены. Чтобы продлить доступ — напишите Люси.</p>;
   }
   if (!until) return null;
   const leftDays = Math.ceil((new Date(sub.subscribedUntil!).getTime() - Date.now()) / 86_400_000);
@@ -491,7 +510,7 @@ function TelegramLink({ sub, bot, onChanged }: { sub: Subscription; bot: string 
   );
 }
 
-/** Which bot's signals to trade (owner 2026-11-03): CAB, Nihilist or both. */
+/** Which bots' signals to trade (owner 2026-11-03; 2026-11-14 Bitcoin Margin Master): any of them. */
 function SourcesStep({ sub, onChanged }: { sub: Subscription; onChanged: () => void }) {
   const q = useQuery({ queryKey: ["me-sources"], queryFn: () => api<SourcesInfo>("/me/sources") });
   const [message, setMessage] = useState<string | null>(null);
@@ -502,22 +521,23 @@ function SourcesStep({ sub, onChanged }: { sub: Subscription; onChanged: () => v
   });
   if (!q.data) return null;
   const chosen = new Set(q.data.chosen);
-  const toggle = (s: "cab" | "nihilist") => {
+  const toggle = (s: BotSource) => {
     const next = new Set(chosen);
     if (next.has(s)) next.delete(s); else next.add(s);
     if (!next.size) { setMessage("Нужен хотя бы один бот"); return; }
     save.mutate([...next]);
   };
-  const items: Array<{ id: "cab" | "nihilist"; title: string; text: string }> = [
-    { id: "cab", title: "Сигналы CAB", text: "Лонги по паттернам Crypto Alt Bullet, ведение — по выбранной стратегии." },
-    { id: "nihilist", title: "Сигналы Нигилиста", text: "Лонги и шорты по ордер-блокам (Smart Money), ведение сделки — по правилам владельца." },
+  const items: Array<{ id: BotSource; title: string; text: string }> = [
+    { id: "cab", title: `Сигналы ${BOT_BRAND_NAMES.cab}`, text: "Лонги по паттернам Crypto Alts Bullet, ведение — по выбранной стратегии." },
+    { id: "nihilist", title: `Сигналы ${BOT_BRAND_NAMES.nihilist}`, text: "Лонги и шорты по ордер-блокам (Smart Money), ведение сделки — по правилам владельца." },
+    { id: "btc", title: `Сигналы ${BOT_BRAND_NAMES.btc}`, text: "Только биткоин: лонги и шорты по диапазонам, уровням, Smart Money и каскадам ликвидаций. Своя сумма, плечо и запас на добор маржи." },
   ];
   return (
     <Step n={3} title="По каким сигналам торговать" done={q.data.chosen.length > 0}>
-      <p className="mb-3 text-sm text-muted-foreground">Можно один бот или оба. Действует для новых сигналов.</p>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <p className="mb-3 text-sm text-muted-foreground">Можно один бот или несколько. Действует для новых сигналов.</p>
+      <div className="grid gap-3 sm:grid-cols-3">
         {items.map((it) => {
-          const available = q.data!.available[it.id];
+          const available = q.data!.available[it.id] ?? false;
           const on = chosen.has(it.id);
           return (
             <button key={it.id} type="button" disabled={!available || save.isPending} onClick={() => toggle(it.id)} aria-pressed={on}
