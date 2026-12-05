@@ -352,7 +352,8 @@ function validateRules(patternId, symbol, rules) {
   if (
     rules.noFixedTakeProfit !== true ||
     rules.rMultipleTargets !== false ||
-    rules.firstTargetAction !== "milestone_not_full_close" ||
+    !(rules.firstTargetAction === "milestone_not_full_close" ||
+      (patternId === "impulse_buy" && rules.firstTargetAction === "close_core_fraction")) ||
     rules.priceMoveBasis !== "unleveraged_percent_from_actual_entry_fill" ||
     rules.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
     rules.trailingStopNeverDecreases !== true ||
@@ -393,14 +394,15 @@ function validateRules(patternId, symbol, rules) {
     if (
       !isObject(runner) ||
       runner.policyVersion !== "impulse_runner_v1" ||
-      runner.coreExit !== "standard_trailing_stop" ||
-      !Number.isFinite(runner.coreFraction) ||
-      Math.abs(runner.coreFraction - 0.8) >= 1e-8 ||
-      !Number.isFinite(runner.runnerFraction) ||
-      Math.abs(runner.runnerFraction - 0.2) >= 1e-8 ||
+      // Owner 2026-12-05: follow CAB's IB numbers; only the shape is checked (see contract.mjs).
+      !["standard_trailing_stop", "take_profit_at_first_target"].includes(runner.coreExit) ||
+      !(Number.isFinite(runner.coreFraction) && runner.coreFraction > 0 && runner.coreFraction < 1) ||
+      !(Number.isFinite(runner.runnerFraction) && runner.runnerFraction > 0) ||
+      Math.abs(runner.coreFraction + runner.runnerFraction - 1) >= 1e-8 ||
       runner.afterCoreEmergencyStop !== "original_entry_breakeven" ||
-      runner.trailingActivationPct !== 30 ||
-      runner.trailingGapPercentagePoints !== 30 ||
+      !(Number.isFinite(runner.trailingActivationPct) && runner.trailingActivationPct > 0) ||
+      !(Number.isFinite(runner.trailingGapPercentagePoints) && runner.trailingGapPercentagePoints > 0) ||
+      runner.trailingGapPercentagePoints > runner.trailingActivationPct ||
       runner.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
       runner.maxAgeHoursFromOriginalEntry !== 120 ||
       runner.expiryExitPrice !== "observed_market_quote"

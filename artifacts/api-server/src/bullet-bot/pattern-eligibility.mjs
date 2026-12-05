@@ -19,5 +19,7 @@ export function isSupportedSourceLadder(rules) {
   return ["protectedProfitAtPct", "protectedProfitPct"].every(key =>
     typeof rules[key] === "number" && Number.isFinite(rules[key]) && rules[key] >= 0) &&
     rules.protectedProfitPct <= rules.protectedProfitAtPct &&
-    rules.trailingGapPercentagePoints < rules.trailingActivationPct;
+    // Owner 2026-12-05: CAB's ABNeon / IB runner trail at a gap equal to the activation (+20% at 20 p.p.) — the stop
+    // then starts at the entry, which is coherent; only a gap above the activation is rejected.
+    rules.trailingGapPercentagePoints <= rules.trailingActivationPct;
 }

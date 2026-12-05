@@ -67,7 +67,9 @@ export function validateSignal(s, now = Date.now()) {
     r.priceMoveBasis !== "unleveraged_percent_from_actual_entry_fill" ||
     r.noFixedTakeProfit !== true ||
     r.rMultipleTargets !== false ||
-    r.firstTargetAction !== "milestone_not_full_close" ||
+    !(r.firstTargetAction === "milestone_not_full_close" ||
+      // Owner 2026-12-05: CAB closes the IB core at the first target (since 2026-11-26).
+      (s.patternId === "impulse_buy" && r.firstTargetAction === "close_core_fraction")) ||
     r.breakevenStopGainPct !== 0 ||
     r.breakevenIncludesFees !== false ||
     r.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
@@ -89,12 +91,16 @@ export function validateSignal(s, now = Date.now()) {
     if (
       !obj(runner) ||
       runner.policyVersion !== "impulse_runner_v1" ||
-      runner.coreExit !== "standard_trailing_stop" ||
-      !approx(runner.coreFraction, 0.8) ||
-      !approx(runner.runnerFraction, 0.2) ||
+      // Owner 2026-12-05: follow CAB's IB numbers (core 50% since 2026-11-29, runner trailing +20% / 20 p.p.)
+      // instead of a frozen copy; only the shape is checked.
+      !["standard_trailing_stop", "take_profit_at_first_target"].includes(runner.coreExit) ||
+      !(Number.isFinite(runner.coreFraction) && runner.coreFraction > 0 && runner.coreFraction < 1) ||
+      !(Number.isFinite(runner.runnerFraction) && runner.runnerFraction > 0) ||
+      !approx(runner.coreFraction + runner.runnerFraction, 1) ||
       runner.afterCoreEmergencyStop !== "original_entry_breakeven" ||
-      runner.trailingActivationPct !== 30 ||
-      runner.trailingGapPercentagePoints !== 30 ||
+      !(Number.isFinite(runner.trailingActivationPct) && runner.trailingActivationPct > 0) ||
+      !(Number.isFinite(runner.trailingGapPercentagePoints) && runner.trailingGapPercentagePoints > 0) ||
+      runner.trailingGapPercentagePoints > runner.trailingActivationPct ||
       runner.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
       runner.maxAgeHoursFromOriginalEntry !== 120 ||
       runner.expiryExitPrice !== "observed_market_quote"
