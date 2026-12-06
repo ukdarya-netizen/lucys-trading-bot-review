@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { pool } from "@workspace/db";
 import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position } from "./bingx";
 import { LEVERAGE, marginFor, type Account } from "./accounts";
+import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
 import {
   SIGNAL_TTL_MS, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
@@ -72,6 +73,7 @@ export const REASON_TEXT: Record<string, string> = {
   pattern_not_in_strategy: "паттерн не в стратегии",
   stop_beyond_price: "цена уже за стопом",
   no_funds: "не хватает свободной маржи",
+  size_limit: "превышен лимит суммы позиции (CAB до 5 000, Нигилист до 10 000)",
   below_min_quantity: "размер меньше минимального лота",
   below_min_notional: "сумма меньше минимальной на бирже",
   not_filled: "цена ушла больше чем на 0,5% — ордер не исполнился",
@@ -94,6 +96,8 @@ export function createExecutor(deps: {
   entryAllowed: (account: Account, releasedAt: number, source: string) => Promise<boolean>;
   bingx: (a: Account) => BingX;
   send: Sender;
+  /** Owner 2026-12-06: a message to the account holder himself (a subscriber's own Telegram); the owner reads `send`. */
+  notifyAccount?: (account: Account, text: string) => Promise<void>;
   sourceSyncStatus?: (source: string) => SourceSyncStatus | null | undefined;
   now?: () => number;
   log?: (msg: string, extra?: unknown) => void;
@@ -227,6 +231,26 @@ export function createExecutor(deps: {
     await say(`${head(rt, t)}\nПозиция не открыта.\nПричина: ${REASON_TEXT[reason] ?? reason}${detail ? ` (${detail})` : ""}`);
   }
 
+  /**
+   * Owner 2026-12-06: a trade over the bot's position limit is not opened. The owner and the subscriber himself
+   * are told once in 12 hours per bot (every skipped signal stays in the journal) that trading of that bot is
+   * paused until the size (amount or % of the deposit) is changed in the settings.
+   */
+  async function limitPause(rt: Runtime, t: Trade, b: LimitBreach, margin: number, leverage: number): Promise<void> {
+    const asset = rt.acct.env === "vst" ? "VST" : "USDT";
+    const told = await pool.query(
+      `SELECT 1 FROM ex_events WHERE account_id = $1 AND kind = 'size_limit' AND detail->>'source' = $2
+         AND created_at > now() - interval '12 hours' LIMIT 1`, [rt.acct.id, b.source],
+    ).catch(() => ({ rowCount: 0 }));
+    await skip(rt, t, "size_limit", false, `позиция ≈ ${Math.round(b.position)} ${asset}, лимит ${b.limit} ${asset}`);
+    await event(rt.acct.id, t, "size_limit", { source: b.source, position: b.position, limit: b.limit, margin, leverage, asset });
+    if (told.rowCount) return;
+    await say(`${head(rt, t)}\n${limitPauseText(b, asset, margin, leverage, OWNER_NAME)}`);
+    if (rt.acct.subscriberId !== null && deps.notifyAccount) {
+      await deps.notifyAccount(rt.acct, limitPauseText(b, asset, margin, leverage, PUBLIC_NAME)).catch(() => undefined);
+    }
+  }
+
   const clientId = (rt: Runtime, sourceSignalId: string) =>
     `ex${createHash("sha1").update(`${rt.acct.id}|${sourceSignalId}`).digest("hex").slice(0, 24)}`;
 
@@ -304,6 +328,10 @@ export function createExecutor(deps: {
       const margin = plan
         ? marginFor({ ...a, allocation: plan.alloc }, bal.equity)
         : a.subscriberId === null ? marginFor({ ...a, allocation: { mode: src.allocationMode, value: src.allocationValue } }, bal.equity) : marginFor(a, bal.equity);
+      // Owner 2026-12-06: the bot's limit on the position (CAB 5 000, Nihilist 10 000; BTC has its own size). Over it the
+      // trade is not opened and the account holder is told to change the size; checked again at every signal.
+      const breach = plan ? null : positionOverLimit(sig.source, margin, leverage);
+      if (breach) return limitPause(rt, t, breach, margin, leverage);
       if (!(margin > 0) || margin > bal.available) return skip(rt, t, "no_funds", true, `нужно ${margin.toFixed(2)}, свободно ${fmt(bal.available)}`);
       // The exchange's cap on position value at this leverage (101209): the size is cut to it, never rejected.
       const cap = await rt.ex.maxPositionValue(sig.symbol, posSide(sig.side), "entry").catch(() => null);

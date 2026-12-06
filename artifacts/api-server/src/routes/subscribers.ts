@@ -4,6 +4,8 @@ import { pool } from "@workspace/db";
 import { SetSubscriberSourcesBody, SetSubscriberSourcesParams, SetSubscriberSourcesResponse } from "@workspace/api-zod";
 import { announceRequest, botUsername, decide, isOwnerRow, send as sendTelegram, TEXT as SUB_TEXT, type Decision, type Term } from "../lib/subscriber-bot";
 import { getSourceSettings } from "../executor/store";
+import { LEVERAGE } from "../executor/accounts";
+import { limitRefusal, positionOverLimit } from "../executor/size-limits";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
@@ -201,6 +203,57 @@ async function realAccountBalance(key: string, secret: string): Promise<string |
   return row?.balance ?? row?.equity ?? null;
 }
 
+/** Equity of the subscriber's current account (VST or REAL) with his own key; null when it cannot be read. */
+async function subscriberEquity(row: Row): Promise<number | null> {
+  if (!row.api_key_encrypted || !row.api_secret_encrypted) return null;
+  const key = decryptSecret(row.api_key_encrypted as string);
+  const secret = decryptSecret(row.api_secret_encrypted as string);
+  if (subscriberAccount(row) === "real") {
+    const v = Number(await realAccountBalance(key, secret));
+    return Number.isFinite(v) ? v : null;
+  }
+  const api = createBingXLiveApi({ environment: "vst", credentials: () => ({ key, secret }), writePermission: () => false });
+  const b = (await api.getBalance() as { balance?: { balance?: string; equity?: string } } | null)?.balance;
+  const v = Number(b?.equity ?? b?.balance);
+  return Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Owner 2026-12-06: the position limit of every chosen bot (CAB 5 000, Nihilist 10 000; margin × 10x). An amount is
+ * checked as is, a percentage with the balance BingX gives now (unreadable — the entry checks it at every signal).
+ * Returns the warning, or null when the size is within the limits.
+ */
+async function sizeLimitRefusal(row: Row, mode: string, value: number, sources: string[]): Promise<string | null> {
+  const asset = subscriberAccount(row) === "real" ? "USDT" : "VST";
+  let margin: number | null = mode === "amount" ? value : null;
+  if (margin === null) {
+    const equity = await subscriberEquity(row).catch(() => null);
+    if (equity !== null) margin = (equity * value) / 100;
+  }
+  if (margin === null) return null;
+  for (const source of sources) {
+    const breach = positionOverLimit(source, margin, LEVERAGE);
+    if (breach) return limitRefusal(breach, asset);
+  }
+  return null;
+}
+
+/**
+ * Owner 2026-12-06: bots whose trading stands paused for this subscriber because the size went over the position
+ * limit — the last such skip in 24 hours that came after the last change of his settings.
+ */
+async function sizeLimitPause(row: Row): Promise<Array<{ source: string; position: number; limit: number; asset: string; at: string }>> {
+  const r = await pool.query(
+    `SELECT DISTINCT ON (detail->>'source') detail->>'source' AS source, (detail->>'position')::float AS position,
+            (detail->>'limit')::float AS lim, detail->>'asset' AS asset, created_at
+       FROM ex_events
+      WHERE kind = 'size_limit' AND account_id LIKE $1 AND created_at > now() - interval '24 hours' AND created_at > $2
+      ORDER BY detail->>'source', created_at DESC`,
+    [`sub-${row.id}-%`, row.updated_at ?? new Date(0)],
+  );
+  return r.rows.map((x: any) => ({ source: x.source, position: Number(x.position), limit: Number(x.lim), asset: x.asset, at: new Date(x.created_at).toISOString() }));
+}
+
 /** Open positions on BOTH accounts (a switched-away account may still be closing trades). */
 async function openPositionsAnywhere(id: number): Promise<number> {
   const [vst, real] = await Promise.all([performance(id, "vst"), performance(id, "real")]);
@@ -245,6 +298,7 @@ router.get("/me/subscription", async (req, res) => {
     keysConfigured: subscriberKeysConfigured(),
     telegramBot: await botUsername().catch(() => null),
     positionChoices: { leverage: SUBSCRIBER_LEVERAGE_CHOICES, allocation: ALLOCATION_LIMITS },
+    sizeLimitPause: await sizeLimitPause(row).catch(() => []),
   });
 });
 
@@ -502,6 +556,8 @@ router.post("/me/sources", async (req, res) => {
     return refuse(res, 403, "source_closed", "Этот бот пока закрыт для подписчиков");
   }
   const value = ["cab", "nihilist", "btc"].filter((s) => list.includes(s)).join(",");
+  const overLimit = await sizeLimitRefusal(row, String(row.allocation_mode ?? "percent"), Number(row.allocation_value ?? 1), value.split(","));
+  if (overLimit) return refuse(res, 422, "size_limit", overLimit);
   await pool.query("UPDATE subscribers SET trade_sources = $2, version = version + 1, updated_at = now() WHERE id = $1", [row.id, value]);
   notifyOwner(row, [`Сигналы для торговли: ${value.split(",").map((s) => (s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист")).join(" + ")}.`]);
   res.json({ chosen: value.split(",") });
@@ -546,6 +602,9 @@ router.post("/me/position-settings", async (req, res) => {
   } catch {
     return refuse(res, 422, "position_settings", "Проверьте значения: процент от 0.1 до 100, сумма от 1");
   }
+  const overLimit = await sizeLimitRefusal(row, profile.allocation.mode, profile.allocation.value,
+    String(row.trade_sources ?? "cab").split(",").filter(Boolean));
+  if (overLimit) return refuse(res, 422, "size_limit", overLimit);
   await pool.query(
     `UPDATE subscribers SET allocation_mode = $2, allocation_value = $3, leverage = $4, margin_mode = $5,
        version = version + 1, updated_at = now() WHERE id = $1`,

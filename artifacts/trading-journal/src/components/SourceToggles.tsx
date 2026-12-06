@@ -14,6 +14,7 @@ import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { TradeWarnings } from "@/components/TradeWarnings";
 import { NihilistSideSettings } from "@/components/NihilistSideSettings";
 import { SizeInput, marginOf, num } from "@/components/form-bits";
+import { limitMoney, overLimit, POSITION_LIMITS } from "@/lib/position-limits";
 import { BotBrand, BOT_BRAND_NAMES, BOT_SOURCES, type BotSource } from "@/components/BotBrand";
 
 const LEVERAGE = 10;
@@ -261,6 +262,7 @@ function SizeEditor({ source, d, mode: accountMode, onSaved }: { source: Source;
   const asset = assetOf(accountMode);
   const margin = marginOf(mode, value, equity);
   const dirty = mode !== saved.allocationMode || value !== saved.allocationValue;
+  const over = overLimit(source, margin, LEVERAGE);
   const save = useMutation({
     mutationFn: () => api(`/journal/executor/source-settings/${source}`, { method: "POST", body: { ...saved, allocationMode: mode, allocationValue: value } }),
     onSuccess: () => { setMsg({ text: "Сохранено. Действует для новых сделок.", bad: false }); onSaved(); },
@@ -273,10 +275,18 @@ function SizeEditor({ source, d, mode: accountMode, onSaved }: { source: Source;
         onMode={(m) => { setMode(m); setValue(m === "percent" ? 1 : Math.max(10, Math.round(margin ?? 10))); setMsg(null); }}
         onValue={(v) => { setValue(v); setMsg(null); }} />
       <p className="text-xs">Маржа ≈ <b className="tabular">{margin !== null ? num(margin) : "—"} {asset}</b> · позиция ≈ <b className="tabular">{margin !== null ? num(margin * LEVERAGE) : "—"} {asset}</b> · плечо {LEVERAGE}x, изолированная</p>
+      <p className="text-xs text-muted-foreground">Лимит позиции {NAME[source]}: до {limitMoney(POSITION_LIMITS[source] ?? 0)} {asset}.</p>
+      {over && (
+        <p className="border border-destructive bg-destructive/10 p-3 text-sm font-bold text-destructive" role="alert">
+          {dirty
+            ? `Позиция ≈ ${limitMoney(over.position)} ${asset} — больше лимита ${limitMoney(over.limit)} ${asset}. Такой размер не сохранится: уменьшите сумму или процент.`
+            : `Торговля ${NAME[source]} приостановлена: по текущему балансу позиция ≈ ${limitMoney(over.position)} ${asset} — больше лимита ${limitMoney(over.limit)} ${asset}. Уменьшите сумму или процент от депозита.`}
+        </p>
+      )}
       {(dirty || msg) && (
         <div className="flex flex-wrap items-center gap-3">
           {dirty && <>
-            <button type="button" disabled={save.isPending} onClick={() => save.mutate()}
+            <button type="button" disabled={save.isPending || Boolean(over)} onClick={() => save.mutate()}
               className="min-h-10 border border-primary bg-primary px-4 text-xs font-bold uppercase text-primary-foreground disabled:opacity-40">{save.isPending ? "Сохраняю…" : "Сохранить"}</button>
             <button type="button" onClick={() => { setMode(saved.allocationMode); setValue(saved.allocationValue); }} className="text-xs text-muted-foreground underline">отменить</button>
           </>}

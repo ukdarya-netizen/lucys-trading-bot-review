@@ -1,4 +1,5 @@
 import { TradeWarnings } from "@/components/TradeWarnings";
+import { limitMoney, overLimit, POSITION_LIMITS } from "@/lib/position-limits";
 import { useState, type ReactNode } from "react";
 import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, money, nhDatasets, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
 import { useClerk } from "@clerk/react";
@@ -19,7 +20,10 @@ import {
 type SubscriptionResponse = {
   subscription: Subscription; strategyChoices: StrategyChoices; keysConfigured: boolean; positionChoices: PositionChoices;
   telegramBot: string | null;
+  /** Owner 2026-12-06: bots paused because the size went over the position limit (after the last settings change). */
+  sizeLimitPause?: SizePause[];
 };
+type SizePause = { source: string; position: number; limit: number; asset: string; at: string };
 
 function Segmented<T extends string>({ value, options, onChange, disabled }: {
   value: T; options: { id: T; label: string }[]; onChange: (id: T) => void; disabled: boolean;
@@ -256,7 +260,7 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
   );
 }
 
-function SizeStep({ sub, choices, onChanged }: { sub: Subscription; choices: PositionChoices; onChanged: () => void }) {
+function SizeStep({ sub, choices, paused, onChanged }: { sub: Subscription; choices: PositionChoices; paused: SizePause[]; onChanged: () => void }) {
   const saved = sub.positionSettings;
   const [mode, setMode] = useState<PositionSettings["allocationMode"]>(saved.allocationMode);
   const [value, setValue] = useState(String(saved.allocationValue));
@@ -269,6 +273,11 @@ function SizeStep({ sub, choices, onChanged }: { sub: Subscription; choices: Pos
   const changed = mode !== saved.allocationMode || numeric !== saved.allocationValue ||
     leverage !== saved.leverage || margin !== saved.marginMode;
   const locked = sub.tradingEnabled;
+  // Owner 2026-12-06: an amount over a chosen bot's position limit is not saved (a percentage — checked with the balance on save).
+  const limited = sub.tradeSources.filter((s) => POSITION_LIMITS[s] !== undefined) as BotSource[];
+  const overBy = mode === "amount" && valid
+    ? limited.map((s) => ({ s, b: overLimit(s, numeric, leverage) })).find((x) => x.b !== null) ?? null
+    : null;
   const save = useMutation({
     mutationFn: () => api("/me/position-settings", {
       method: "POST", body: { allocationMode: mode, allocationValue: numeric, leverage, marginMode: margin },
@@ -296,11 +305,26 @@ function SizeStep({ sub, choices, onChanged }: { sub: Subscription; choices: Pos
             <span className="text-sm text-muted-foreground">{mode === "percent" ? "% от баланса" : unit}</span>
           </div>
           <p className={`text-xs ${valid ? "text-muted-foreground" : "text-destructive"}`}>{example}</p>
+          {limited.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Лимит позиции: {limited.map((s) => `${BOT_BRAND_NAMES[s]} — до ${limitMoney(POSITION_LIMITS[s]!)} ${unit}`).join(", ")}.
+            </p>
+          )}
+          {overBy?.b && (
+            <p className="border border-destructive bg-destructive/10 p-3 text-sm font-bold text-destructive" role="alert">
+              Позиция {BOT_BRAND_NAMES[overBy.s]} ≈ {limitMoney(overBy.b.position)} {unit} — больше лимита {limitMoney(overBy.b.limit)} {unit}. Такой размер не сохранится: уменьшите сумму.
+            </p>
+          )}
         </div>
+        {paused.map((p) => (
+          <p key={p.source} className="border border-destructive bg-destructive/10 p-3 text-sm font-bold text-destructive" role="alert">
+            Торговля {BOT_BRAND_NAMES[p.source as BotSource] ?? p.source} приостановлена: превышен лимит суммы позиции — по вашему размеру сделки позиция ≈ {limitMoney(p.position)} {p.asset}, лимит {limitMoney(p.limit)} {p.asset}. Измените сумму или процент от депозита в настройках.
+          </p>
+        ))}
         <p className="text-xs text-muted-foreground">Плечо 10x и изолированная маржа — всегда. Если ликвидация оказывается раньше стопа, бот доливает маржу; когда стоп переносится в безубыток, долитое выводится обратно. У BTC своё плечо и размер — в шаге «Как вести сделки».</p>
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => { setMessage(null); save.mutate(); }}
-            disabled={locked || !valid || !changed || save.isPending}
+            disabled={locked || !valid || !changed || save.isPending || Boolean(overBy)}
             className="h-11 bg-primary px-5 text-sm font-bold text-primary-foreground disabled:opacity-40">
             {save.isPending ? "Сохраняю…" : "Сохранить"}
           </button>
@@ -414,7 +438,7 @@ export function SubscriberCabinetBody({ embedded = false, inApp = false }: { emb
   if (query.error || !query.data) {
     return <Wrap><Notice icon={<ShieldX className="h-10 w-10 text-destructive" />} title="Не удалось загрузить" text="Обновите страницу чуть позже." /></Wrap>;
   }
-  const { subscription: sub, strategyChoices, keysConfigured, positionChoices, telegramBot } = query.data;
+  const { subscription: sub, strategyChoices, keysConfigured, positionChoices, telegramBot, sizeLimitPause } = query.data;
   if (sub.status === "pending") {
     return <Wrap><Notice icon={<Clock className="h-10 w-10 text-primary" />} title="Заявка отправлена"
       text="Владелец получит её и одобрит. Эта страница обновится сама, ничего нажимать не нужно." />
@@ -444,7 +468,7 @@ export function SubscriberCabinetBody({ embedded = false, inApp = false }: { emb
       <KeyStep sub={sub} keysConfigured={keysConfigured} onChanged={refresh} />
       <SourcesStep sub={sub} onChanged={refresh} />
       <StrategyStep sub={sub} choices={strategyChoices} onChanged={refresh} />
-      <SizeStep key={`${sub.tradingAccount}:${JSON.stringify(sub.positionSettings)}`} sub={sub} choices={positionChoices} onChanged={refresh} />
+      <SizeStep key={`${sub.tradingAccount}:${JSON.stringify(sub.positionSettings)}`} sub={sub} choices={positionChoices} paused={sizeLimitPause ?? []} onChanged={refresh} />
       <TradingStep sub={sub} onChanged={refresh} />
       {/* Owner 2026-11-17: results live in «Мой результат» only (one account at a time, with its money) — not repeated here. */}
       <p className="flex items-center gap-2 text-xs text-muted-foreground"><KeyRound className="h-3.5 w-3.5" />Ключ хранится зашифрованным и никому не показывается, включая владельца.</p>

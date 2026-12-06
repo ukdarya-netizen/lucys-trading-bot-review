@@ -7,7 +7,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pool } from "@workspace/db";
 import { createBingX, exSymbol } from "./bingx";
-import { loadAccounts } from "./accounts";
+import { LEVERAGE, loadAccounts } from "./accounts";
+import { OWNER_NAME, POSITION_LIMITS, limitRefusal, positionOverLimit } from "./size-limits";
 import { createPaperFetch } from "./paper";
 import { accountEntryAllowed } from "./trading-controls";
 
@@ -174,6 +175,15 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
       ? createBingX({ env: "vst", key: a.key, secret: a.secret, host: "https://paper.local", fetchImpl: (paperFetch ??= createPaperFetch()) })
       : createBingX({ env: a.env, key: a.key, secret: a.secret })),
     send: telegramSender,
+    // Owner 2026-12-06: a subscriber's own Telegram (the subscriber bot), e.g. the position-limit warning.
+    notifyAccount: async (a, text) => {
+      if (a.subscriberId === null) return;
+      const r = await pool.query("SELECT telegram_chat_id FROM subscribers WHERE id = $1", [a.subscriberId]);
+      const chat = r.rows[0]?.telegram_chat_id ?? null;
+      if (!chat) return;
+      const { send } = await import("../lib/subscriber-bot");
+      await send(chat, text);
+    },
     sourceSyncStatus: (source) => syncState[source],
     log,
   });
@@ -339,7 +349,7 @@ export async function executorTradeEvents(id: number): Promise<unknown> {
 }
 
 /** Owner saves one source's trading settings (CAB or Nihilist); returns the error code when the input is wrong. */
-export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promise<{ ok: true; settings: SourceSettings } | { ok: false; code: string }> {
+export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promise<{ ok: true; settings: SourceSettings } | { ok: false; code: string; message?: string }> {
   if (!b || typeof b !== "object") return { ok: false, code: "invalid_payload" };
   const cur = await getSourceSettings(source);
   const next: SourceSettings = { ...cur };
@@ -355,6 +365,16 @@ export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promis
     if (mode !== "percent" && mode !== "amount") return { ok: false, code: "invalid_allocation_mode" };
     if (!Number.isFinite(value) || value <= 0 || (mode === "percent" && value > 100)) return { ok: false, code: "invalid_allocation_value" };
     next.allocationMode = mode; next.allocationValue = value;
+    // Owner 2026-12-06: the position limit (CAB 5 000, Nihilist 10 000). An amount is checked as is; a percentage
+    // with the balance of the owner's account that trades this bot (when BingX answers — the entry checks it again).
+    const changed = mode !== cur.allocationMode || value !== cur.allocationValue;
+    if (changed && POSITION_LIMITS[source] !== undefined) {
+      const rt = executor ? [...executor.runtimes.values()].find((r) => r.acct.subscriberId === null && r.acct.sources.has(source)) : undefined;
+      const equity = mode === "amount" ? null : rt ? (await rt.ex.balance("normal").catch(() => null))?.equity ?? null : null;
+      const margin = mode === "amount" ? value : equity !== null ? (equity * value) / 100 : null;
+      const breach = margin !== null ? positionOverLimit(source, margin, LEVERAGE) : null;
+      if (breach) return { ok: false, code: "size_limit", message: limitRefusal(breach, rt?.acct.env === "vst" ? "VST" : "USDT", OWNER_NAME) };
+    }
   }
   return { ok: true, settings: await saveSourceSettings(next) };
 }
