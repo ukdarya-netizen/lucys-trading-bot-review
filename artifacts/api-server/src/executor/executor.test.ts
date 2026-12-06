@@ -13,6 +13,7 @@ import { createFakeBingX } from "./fake-bingx";
 import { syncSource } from "./index";
 import { parseCommand, parseSignal } from "./intake";
 import { releaseAmount, resolveStrategy, topUpAmount } from "./plan";
+import { positionOverLimit } from "./size-limits";
 import { ensureExecutorTables } from "./store";
 import type { SourceSyncStatus } from "./source-state";
 
@@ -697,6 +698,47 @@ test("owner 2026-11-28 (IDOL): a position opened by hand — no bot trade — is
   assert.equal(manualFake.orders.filter((o: any) => o.symbol === "IDL-USDT" && o.status === "NEW").length, ordersBefore, "its orders are untouched");
   assert.equal(manualFake.calls.filter((c) => c.params.symbol === "IDL-USDT" && c.method !== "GET").length, 3, "the bot sent nothing for IDL");
   assert.ok(!notes.some((n) => n.includes("IDL")), notes.join("\n"));
+});
+
+test("owner 2026-12-06: CAB position over 5 000 is not opened — the subscriber and the owner are told once that trading is paused", async (t) => {
+  const limitFake = createFakeBingX({ equity: 100_000, prices: { "LIM-USDT": 100 } });
+  const limitHost = await limitFake.start();
+  t.after(async () => { await limitFake.stop(); });
+  const owner: string[] = []; const own: string[] = [];
+  const sub = (value: number): Account => ({ ...account(), id: "sub-990-vst", label: "BingX VST · брат", subscriberId: 990,
+    allocation: { mode: "amount", value }, sources: new Set(["cab"]) });
+  let acct = sub(600); // 600 × 10x = 6 000 > 5 000
+  const lim = createExecutor({
+    loadAccounts: async () => [acct], entryAllowed: async () => true,
+    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret, host: limitHost }),
+    send: async (text) => { owner.push(text); }, notifyAccount: async (_a, text) => { own.push(text); },
+  });
+  const row = async (id: number) => (await pool.query("SELECT * FROM ex_trades WHERE source_signal_id = $1 AND account_id = 'sub-990-vst'", [`cab-signal-${id}`])).rows[0];
+  await lim.onSignal(sig(61001, "LIMUSDT", 91));
+  const first = await row(61001);
+  assert.equal(first.status, "skipped"); assert.equal(first.reason, "size_limit");
+  assert.equal(limitFake.positions.length, 0, "nothing opened");
+  assert.equal(own.length, 1, own.join("\n"));
+  assert.match(own[0]!, /Crypto Alts Bullet: торговля приостановлена — превышен лимит суммы позиции/);
+  assert.match(own[0]!, /6 000 VST \(маржа 600 × 10x\), лимит 5 000 VST/);
+  assert.ok(!/CAB|Нигилист/.test(own[0]!), "subscribers see the public bot name");
+  assert.equal(owner.filter((m) => m.includes("CAB: торговля приостановлена")).length, 1);
+  // The next signal: skipped too, no second warning.
+  await lim.onSignal(sig(61002, "LIMUSDT", 91));
+  assert.equal((await row(61002)).reason, "size_limit");
+  assert.equal(own.length, 1); assert.equal(owner.filter((m) => m.includes("торговля приостановлена")).length, 1);
+  // Size changed within the limit: trades open again.
+  acct = sub(500); await lim.refreshAccounts();
+  await lim.onSignal(sig(61003, "LIMUSDT", 91));
+  assert.equal((await row(61003)).status, "open", JSON.stringify(await row(61003)));
+});
+
+test("position limit math: margin × leverage over the bot's limit; BTC has none", () => {
+  assert.equal(positionOverLimit("cab", 500, 10), null);
+  assert.deepEqual(positionOverLimit("cab", 500.01, 10)?.limit, 5_000);
+  assert.equal(positionOverLimit("nihilist", 1_000, 10), null);
+  assert.equal(positionOverLimit("nihilist", 1_001, 10)?.limit, 10_000);
+  assert.equal(positionOverLimit("btc", 1_000_000, 50), null);
 });
 
 test("source-sync failures and unsettled trades never report a match; three fresh clean passes confirm recovery once", async (t) => {

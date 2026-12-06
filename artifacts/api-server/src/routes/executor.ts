@@ -128,7 +128,7 @@ router.post("/journal/executor/nihilist-sides", requireJournalSession, requireJo
 router.post("/journal/executor/nihilist-settings", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const out = await saveNihilistSettings(req.body);
-  if (!out.ok) { res.status(400).json({ error: { code: out.code, message: "Неверные настройки" } }); return; }
+  if (!out.ok) { res.status(400).json({ error: { code: out.code, message: out.message ?? "Неверные настройки" } }); return; }
   res.json(out.settings);
 });
 router.post("/journal/executor/source-settings/:source", requireJournalSession, requireJournalOwner, async (req, res) => {
@@ -136,7 +136,7 @@ router.post("/journal/executor/source-settings/:source", requireJournalSession, 
   const source = req.params.source;
   if (!isBot(source)) { res.status(404).json({ error: { code: "unknown_source", message: "Нет такого источника" } }); return; }
   const out = await saveSourceSettingsFrom(source, req.body);
-  if (!out.ok) { res.status(400).json({ error: { code: out.code, message: "Неверные настройки" } }); return; }
+  if (!out.ok) { res.status(400).json({ error: { code: out.code, message: out.message ?? "Неверные настройки" } }); return; }
   res.json(out.settings);
 });
 // The owner's main account: PAPER / VST / REAL and its BingX key (owner 2026-11-04).
