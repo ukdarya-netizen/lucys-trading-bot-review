@@ -977,3 +977,31 @@ test("initialPosition rejects unsupported rule sets and invalid stop prices", ()
     /below the actual entry fill/,
   );
 });
+test("Owner 2026-12-07: a CAB signal with CAB's current numbers is accepted (no frozen copy of CAB's rules)", () => {
+  const cabImpulse = {
+    ...ordinaryRules,
+    firstTargetAction: "close_core_fraction",
+    breakevenAtPct: 10,
+    protectedProfitAtPct: 0,
+    protectedProfitPct: 0,
+    trailingActivationPct: 20,
+    trailingGapPercentagePoints: 20,
+    runner: {
+      ...impulseRules.runner,
+      coreFraction: 0.5,
+      runnerFraction: 0.5,
+      coreExit: "take_profit_at_first_target",
+      coreTakeProfitPct: 10,
+      trailingActivationPct: 20,
+      trailingGapPercentagePoints: 20,
+    },
+  };
+  assert.doesNotThrow(() => openPosition({ patternId: "impulse_buy", rules: cabImpulse }));
+  const cabNeon = { ...ordinaryRules, breakevenAtPct: 10, protectedProfitAtPct: 0, protectedProfitPct: 0,
+    trailingActivationPct: 20, trailingGapPercentagePoints: 10 };
+  assert.doesNotThrow(() => openPosition({ patternId: "neon_support_bounce", rules: cabNeon }));
+  assert.throws(
+    () => openPosition({ rules: { ...ordinaryRules, trailingGapPercentagePoints: 30 } }),
+    /trailing_gap_above_activation/,
+  );
+});
