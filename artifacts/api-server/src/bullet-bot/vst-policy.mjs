@@ -4,7 +4,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const SIGNAL_MAX_AGE_MS = 10 * 60 * 1000;
 const MAX_FUTURE_SIGNAL_MS = 30 * 1000;
-import { isTradablePatternId, isSupportedSourceLadder } from "./pattern-eligibility.mjs";
+import { isTradablePatternId } from "./pattern-eligibility.mjs";
+import { cabExitRulesProblem } from "./cab-exit-rules.mjs";
 
 export const VST_POLICY_THRESHOLDS = Object.freeze({
   ordinary: Object.freeze({
@@ -69,52 +70,11 @@ function near(value, expected) {
 
 function validateRules(signal) {
   const rules = signal.payload?.exitRules;
-  if (!isObject(rules) ||
-      rules.priceMoveBasis !== "unleveraged_percent_from_actual_entry_fill" ||
-      rules.noFixedTakeProfit !== true ||
-      rules.rMultipleTargets !== false ||
-      rules.firstTargetAction !== "milestone_not_full_close" ||
-      rules.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
-      rules.trailingStopNeverDecreases !== true ||
-      rules.trailingExitAction !== "close_remaining_position" ||
-      rules.expiryExitPrice !== "observed_market_quote" ||
-      rules.breakevenStopGainPct !== 0 ||
-      rules.breakevenIncludesFees !== false ||
-      rules.maxWatchDays !== 4 ||
-      !isObject(rules.partialProfitAdvice) ||
-      rules.partialProfitAdvice.execution !== "advice_only_not_automated" ||
-      !near(rules.partialProfitAdvice.minFraction, 0.2) ||
-      !near(rules.partialProfitAdvice.maxFraction, 0.25)) {
-    throw new TypeError("Unsupported VST exit-rule semantics");
-  }
-
-  // Owner 2026-10-28: the bot follows CAB's own ladder for every symbol,
-  // BTC included (CAB: B.U. +1%, trailing from +2% at 1 pp). Only coherence
-  // is checked; a hard-coded copy of CAB's numbers rejected valid BTC signals.
-  if (!isSupportedSourceLadder(rules)) {
-    throw new TypeError(isBtc(signal.symbol)
-      ? "Unsupported BTC VST exit ladder"
-      : "Unsupported non-BTC VST exit ladder");
-  }
-
-  if (signal.patternId === "impulse_buy") {
-    const runner = rules.runner;
-    if (!isObject(runner) ||
-        runner.policyVersion !== "impulse_runner_v1" ||
-        runner.coreExit !== "standard_trailing_stop" ||
-        runner.afterCoreEmergencyStop !== "original_entry_breakeven" ||
-        !near(runner.coreFraction, 0.8) ||
-        !near(runner.runnerFraction, 0.2) ||
-        runner.trailingActivationPct !== 30 ||
-        runner.trailingGapPercentagePoints !== 30 ||
-        runner.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
-        runner.maxAgeHoursFromOriginalEntry !== 120 ||
-        runner.expiryExitPrice !== "observed_market_quote") {
-      throw new TypeError("Unsupported VST impulse runner allocation or policy");
-    }
-  } else if (Object.hasOwn(rules, "runner")) {
-    throw new TypeError("Runner allocation is supported only for impulse_buy");
-  }
+  // Owner 2026-12-07: a CAB signal is accepted whatever CAB's current numbers are (only shape / coherence,
+  // cab-exit-rules.mjs). With strategy «как CAB» (source authority) the position follows CAB's own commands;
+  // the bot's own VST strategy keeps its own thresholds and its own 80/20 split below.
+  const problem = cabExitRulesProblem(signal.patternId, signal.symbol, rules);
+  if (problem) throw new TypeError(`Unsupported VST exit rules: ${problem}`);
   return rules;
 }
 
@@ -242,7 +202,8 @@ export function createVstPolicy({ signal, fill, runnerAllocation } = {}) {
        !near(runnerAllocation.runnerFraction, 0.2))) {
     throw new TypeError("Unsupported VST runner allocation; only 80/20 is supported");
   }
-  const coreQty = impulse ? quantity * rules.runner.coreFraction : quantity;
+  // The bot's own VST split (80/20); «как CAB» positions are re-allocated to one leg by the worker.
+  const coreQty = impulse ? quantity * VST_POLICY_THRESHOLDS.impulseRunner.coreFraction : quantity;
   const runnerQty = impulse ? quantity - coreQty : 0;
   if (impulse && (!(coreQty > 0) || !(runnerQty > 0))) {
     throw new TypeError("Confirmed fill quantity cannot support the 80/20 runner allocation");
