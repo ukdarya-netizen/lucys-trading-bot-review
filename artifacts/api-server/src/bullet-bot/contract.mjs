@@ -1,9 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { isTradablePatternId } from "./pattern-eligibility.mjs";
-import { cabExitRulesProblem } from "./cab-exit-rules.mjs";
+import { isTradablePatternId, isSupportedSourceLadder } from "./pattern-eligibility.mjs";
 export const SIGNAL_TTL_MS = 10 * 60_000;
 
 const obj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+const approx = (x, y) =>
+  typeof x === "number" && Number.isFinite(x) && Math.abs(x - y) < 1e-8;
 const positive = (x) =>
   typeof x === "string" && x.trim() !== "" && Number.isFinite(+x) && +x > 0;
 
@@ -60,15 +61,52 @@ export function validateSignal(s, now = Date.now()) {
     p.leverage !== 10
   )
     return reject(422, "unsupported_plan", "payload");
-  // Owner 2026-12-07: follow CAB's numbers from the signal; only shape / coherence (cab-exit-rules.mjs).
-  const problem = cabExitRulesProblem(s.patternId, s.symbol, p.exitRules);
-  if (problem) {
-    if (problem === "unexpected_runner") return reject(422, "unexpected_runner", "payload.exitRules.runner");
-    if (problem.startsWith("runner")) return reject(422, "unsupported_runner", "payload.exitRules.runner");
-    if (problem.startsWith("invalid_") || problem === "trailing_gap_above_activation" ||
-        problem === "protected_profit_above_its_level")
-      return reject(422, "unsupported_ladder", "payload.exitRules");
+  const r = p.exitRules;
+  if (
+    !obj(r) ||
+    r.priceMoveBasis !== "unleveraged_percent_from_actual_entry_fill" ||
+    r.noFixedTakeProfit !== true ||
+    r.rMultipleTargets !== false ||
+    !(r.firstTargetAction === "milestone_not_full_close" ||
+      // Owner 2026-12-05: CAB closes the IB core at the first target (since 2026-11-26).
+      (s.patternId === "impulse_buy" && r.firstTargetAction === "close_core_fraction")) ||
+    r.breakevenStopGainPct !== 0 ||
+    r.breakevenIncludesFees !== false ||
+    r.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
+    r.trailingStopNeverDecreases !== true ||
+    r.trailingExitAction !== "close_remaining_position" ||
+    r.expiryExitPrice !== "observed_market_quote" ||
+    r.maxWatchDays !== 4 ||
+    !obj(r.partialProfitAdvice) ||
+    r.partialProfitAdvice.execution !== "advice_only_not_automated" ||
+    !approx(r.partialProfitAdvice.minFraction, 0.2) ||
+    !approx(r.partialProfitAdvice.maxFraction, 0.25)
+  )
     return reject(422, "unsupported_exit_rules", "payload.exitRules");
-  }
+  const btc = s.symbol === "BTCUSDT";
+  // Owner 2026-10-28: CAB's ladder is followed for every symbol; only coherence is checked.
+  if (!isSupportedSourceLadder(r)) return reject(422, "unsupported_ladder", "payload.exitRules");
+  if (!btc && s.patternId === "impulse_buy") {
+    const runner = r.runner;
+    if (
+      !obj(runner) ||
+      runner.policyVersion !== "impulse_runner_v1" ||
+      // Owner 2026-12-05: follow CAB's IB numbers (core 50% since 2026-11-29, runner trailing +20% / 20 p.p.)
+      // instead of a frozen copy; only the shape is checked.
+      !["standard_trailing_stop", "take_profit_at_first_target"].includes(runner.coreExit) ||
+      !(Number.isFinite(runner.coreFraction) && runner.coreFraction > 0 && runner.coreFraction < 1) ||
+      !(Number.isFinite(runner.runnerFraction) && runner.runnerFraction > 0) ||
+      !approx(runner.coreFraction + runner.runnerFraction, 1) ||
+      runner.afterCoreEmergencyStop !== "original_entry_breakeven" ||
+      !(Number.isFinite(runner.trailingActivationPct) && runner.trailingActivationPct > 0) ||
+      !(Number.isFinite(runner.trailingGapPercentagePoints) && runner.trailingGapPercentagePoints > 0) ||
+      runner.trailingGapPercentagePoints > runner.trailingActivationPct ||
+      runner.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
+      runner.maxAgeHoursFromOriginalEntry !== 120 ||
+      runner.expiryExitPrice !== "observed_market_quote"
+    )
+      return reject(422, "unsupported_runner", "payload.exitRules.runner");
+  } else if (Object.hasOwn(r, "runner"))
+    return reject(422, "unexpected_runner", "payload.exitRules.runner");
   return { status: 200 };
 }
