@@ -1,4 +1,5 @@
-import { isTradablePatternId, isSupportedSourceLadder } from "./pattern-eligibility.mjs";
+import { isTradablePatternId } from "./pattern-eligibility.mjs";
+import { cabExitRulesProblem } from "./cab-exit-rules.mjs";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const PAPER_EXIT_POLICY_VERSION = "owner_25_25_50_v1";
@@ -349,69 +350,9 @@ function validateRules(patternId, symbol, rules) {
     throw new TypeError(`Unsupported approved pattern: ${patternId}`);
   }
   if (!isObject(rules)) throw new TypeError("signal.payload.exitRules is required");
-  if (
-    rules.noFixedTakeProfit !== true ||
-    rules.rMultipleTargets !== false ||
-    !(rules.firstTargetAction === "milestone_not_full_close" ||
-      (patternId === "impulse_buy" && rules.firstTargetAction === "close_core_fraction")) ||
-    rules.priceMoveBasis !== "unleveraged_percent_from_actual_entry_fill" ||
-    rules.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
-    rules.trailingStopNeverDecreases !== true ||
-    rules.trailingExitAction !== "close_remaining_position" ||
-    rules.expiryExitPrice !== "observed_market_quote" ||
-    rules.partialProfitAdvice?.execution !== "advice_only_not_automated"
-  ) {
-    throw new TypeError("Unsupported exit-rule semantics");
-  }
-
-  const btc = isBitcoin(symbol);
-  const positiveFields = [
-    "firstTargetPct",
-    "breakevenAtPct",
-    "trailingActivationPct",
-    "trailingGapPercentagePoints",
-    "maxWatchDays",
-  ];
-  for (const field of positiveFields) finitePositive(rules[field], `exitRules.${field}`);
-  if (
-    typeof rules.protectedProfitAtPct !== "number" ||
-    !Number.isFinite(rules.protectedProfitAtPct) ||
-    typeof rules.protectedProfitPct !== "number" ||
-    !Number.isFinite(rules.protectedProfitPct) ||
-    typeof rules.breakevenStopGainPct !== "number" ||
-    !Number.isFinite(rules.breakevenStopGainPct)
-  ) {
-    throw new TypeError("Exit rules contain invalid stop thresholds");
-  }
-
-  // Owner 2026-10-28: follow CAB's ladder for every symbol; check coherence only.
-  if (!isSupportedSourceLadder(rules)) {
-    throw new TypeError(btc ? "Unsupported BTC exit ladder" : "Unsupported non-BTC exit ladder");
-  }
-
-  if (patternId === "impulse_buy" && !btc) {
-    const runner = rules.runner;
-    if (
-      !isObject(runner) ||
-      runner.policyVersion !== "impulse_runner_v1" ||
-      // Owner 2026-12-05: follow CAB's IB numbers; only the shape is checked (see contract.mjs).
-      !["standard_trailing_stop", "take_profit_at_first_target"].includes(runner.coreExit) ||
-      !(Number.isFinite(runner.coreFraction) && runner.coreFraction > 0 && runner.coreFraction < 1) ||
-      !(Number.isFinite(runner.runnerFraction) && runner.runnerFraction > 0) ||
-      Math.abs(runner.coreFraction + runner.runnerFraction - 1) >= 1e-8 ||
-      runner.afterCoreEmergencyStop !== "original_entry_breakeven" ||
-      !(Number.isFinite(runner.trailingActivationPct) && runner.trailingActivationPct > 0) ||
-      !(Number.isFinite(runner.trailingGapPercentagePoints) && runner.trailingGapPercentagePoints > 0) ||
-      runner.trailingGapPercentagePoints > runner.trailingActivationPct ||
-      runner.trailingGapBasis !== "percentage_points_of_entry_pnl" ||
-      runner.maxAgeHoursFromOriginalEntry !== 120 ||
-      runner.expiryExitPrice !== "observed_market_quote"
-    ) {
-      throw new TypeError("Unsupported Impulse Buy runner policy");
-    }
-  } else if (Object.hasOwn(rules, "runner")) {
-    throw new TypeError("Runner rules are only supported for non-BTC Impulse Buy");
-  }
+  // Owner 2026-12-07: the numbers are CAB's (from the signal); only shape / coherence is checked.
+  const problem = cabExitRulesProblem(patternId, symbol, rules);
+  if (problem) throw new TypeError(`Unsupported exit rules: ${problem}`);
 }
 
 /**
