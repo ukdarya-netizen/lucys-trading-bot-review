@@ -12,6 +12,7 @@ import {
 import { CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingControl } from "../executor/trading-controls";
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 import { telegramSender } from "../executor/telegram";
+import { getSourceSettings, type SourceSettings } from "../executor/store";
 import { getResult, ownCabReport, ownNihilistDataset, putResult } from "../executor/strategy-results";
 import { getSecurityHealth } from "../lib/security-monitor";
 
@@ -131,12 +132,34 @@ router.post("/journal/executor/nihilist-settings", requireJournalSession, requir
   if (!out.ok) { res.status(400).json({ error: { code: out.code, message: out.message ?? "Неверные настройки" } }); return; }
   res.json(out.settings);
 });
+/**
+ * Owner 2026-12-08 (CAB real trading switched on three times, no Telegram): every change in the owner's
+ * cabinet — a bot's trading on/off, its account, the BingX key, the trade size, subscribers — is confirmed
+ * in her Telegram, like the Nihilist sides and Bitcoin MM settings already were.
+ */
+const OWNER_BOT_NAME: Record<string, string> = { cab: "Crypto Alts Bullet", nihilist: "Nihilyst Crypto Trading", btc: "Bitcoin Margin Master" };
+const OWNER_MODE_NAME: Record<string, string> = { paper: "PAPER", vst: "VST", real: "REAL" };
+const sizeText = (s: Pick<SourceSettings, "allocationMode" | "allocationValue">) =>
+  s.allocationMode === "percent" ? `${s.allocationValue}% от депозита` : `${s.allocationValue} на сделку`;
+async function ownerNotice(text: string, log: { warn: (m: string) => void }): Promise<void> {
+  await telegramSender(`Кабинет владельца · ${text}`).catch(() => log.warn("owner cabinet notice failed"));
+}
+
 router.post("/journal/executor/source-settings/:source", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const source = req.params.source;
   if (!isBot(source)) { res.status(404).json({ error: { code: "unknown_source", message: "Нет такого источника" } }); return; }
+  const before = await getSourceSettings(source);
   const out = await saveSourceSettingsFrom(source, req.body);
   if (!out.ok) { res.status(400).json({ error: { code: out.code, message: out.message ?? "Неверные настройки" } }); return; }
+  const lines: string[] = [];
+  if (before.allocationMode !== out.settings.allocationMode || before.allocationValue !== out.settings.allocationValue) {
+    lines.push(`Размер сделки: ${sizeText(before)} → ${sizeText(out.settings)}`);
+  }
+  if (before.subscribers !== out.settings.subscribers) lines.push(`Сделки подписчиков: ${out.settings.subscribers ? "включены" : "выключены"}`);
+  if (before.enabled !== out.settings.enabled) lines.push(`Сигналы бота: ${out.settings.enabled ? "включены" : "выключены"}`);
+  if (before.strategy !== out.settings.strategy) lines.push(`Стратегия: ${out.settings.strategy}`);
+  if (lines.length) await ownerNotice(`${OWNER_BOT_NAME[source] ?? source}\n${lines.join("\n")}`, req.log);
   res.json(out.settings);
 });
 // The owner's main account: PAPER / VST / REAL and its BingX key (owner 2026-11-04).
@@ -146,8 +169,20 @@ router.get("/journal/executor/owner-account", requireJournalSession, requireJour
 });
 router.post("/journal/executor/owner-account", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
+  const before = await ownerAccountInfo();
   const out = await saveOwnerAccount(req.body);
   if (!out.ok) { res.status(out.status).json({ error: { code: "owner_account", message: out.message } }); return; }
+  const lines: string[] = [];
+  for (const [bot, info] of Object.entries(out.info.bots)) {
+    const was = before.bots[bot as keyof typeof before.bots]?.mode;
+    if (was && was !== info.mode) {
+      lines.push(`${OWNER_BOT_NAME[bot] ?? bot}: счёт ${OWNER_MODE_NAME[was]} → ${OWNER_MODE_NAME[info.mode]}${info.mode === "real" ? " (реальные деньги)" : ""}`);
+    }
+  }
+  if (out.info.keyLast4 !== before.keyLast4 || out.info.verifiedAt !== before.verifiedAt) {
+    lines.push(`Ключ BingX сохранён и проверен${out.info.keyLast4 ? ` (…${out.info.keyLast4})` : ""}`);
+  }
+  if (lines.length) await ownerNotice(lines.join("\n"), req.log);
   res.json({ ...out.info, equity: out.equity });
 });
 // Owner 2026-11-06: new trades of one bot on/off, on its own account (the other bot is not touched).
@@ -155,6 +190,14 @@ router.post("/journal/executor/owner-bot/:source/trading", requireJournalSession
   res.setHeader("Cache-Control", "no-store");
   const out = await setOwnerBotTrading(req.params.source, req.body?.enabled);
   if (!out.ok) { res.status(out.status).json({ error: { code: "owner_bot_trading", message: out.message } }); return; }
+  const src = String(req.params.source);
+  const bot = out.info.bots[src as keyof typeof out.info.bots];
+  if (bot) {
+    const where = `BingX ${OWNER_MODE_NAME[bot.mode] ?? bot.mode}`;
+    await ownerNotice(`${OWNER_BOT_NAME[src] ?? src}\n` + (bot.enabled
+      ? `Торговля включена — новые сделки открываются на ${where}.`
+      : `Торговля выключена — новые сделки на ${where} не открываются; открытые позиции бот ведёт до закрытия.`), req.log);
+  }
   res.json(out.info);
 });
 // Every received signal and what each account did with it (owner 2026-11-04).
