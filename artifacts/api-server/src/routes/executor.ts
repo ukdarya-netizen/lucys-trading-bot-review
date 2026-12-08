@@ -82,6 +82,8 @@ router.post("/journal/executor/trading-controls", requireJournalSession, require
       }
     }
     await saveTradingControl(input.data.target, input.data.enabled);
+    // Owner 2026-12-08: confirmed in her Telegram like every other cabinet change.
+    await ownerNotice(`Торговля (${input.data.target}): ${input.data.enabled ? "включена" : "выключена"}`, req.log);
     res.json(UpdateExecutorTradingControlResponse.parse(await executorTradingControlStates()));
   } catch {
     res.status(503).json({ error: { code: "control_unconfirmed", message: "Не удалось подтвердить состояние торговли. Обновите данные перед повторным переключением." } });
