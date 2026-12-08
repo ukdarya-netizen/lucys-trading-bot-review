@@ -28,6 +28,16 @@ export const HOSTS: Record<Env, string> = {
 const MIN_GAP_MS = 120;
 const TIMEOUT_MS = 8_000;
 const CLOCK_SYNC_MAX_RTT_MS = 2_000;
+/**
+ * Owner 2026-12-08 (Nihilist SQD not opened: «server/time round trip 3901ms is too slow»): one slow answer of
+ * server/time no longer cancels an entry. Up to three measurements, the fastest one wins; when even the fastest
+ * is over 2 s, it is still used while it stays under 5 s — its clock error is at most half the round trip
+ * (≤ 2.5 s), inside the 5 s recvWindow. And the clock is re-synced quietly in the background every 10 minutes,
+ * so a signed request (an entry) rarely meets a stale clock at all.
+ */
+const CLOCK_SYNC_ATTEMPTS = 3;
+const CLOCK_SYNC_USABLE_RTT_MS = 5_000;
+const CLOCK_RESYNC_MS = 10 * 60_000;
 
 export class BingXError extends Error {
   constructor(message: string, public code: number | null, public kind: "exchange" | "network" | "timeout" | "http" | "rate") {
@@ -134,6 +144,7 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
   const limiter = limiterFor(opts.key, !opts.fetchImpl);
   const canSyncClock = !opts.fetchImpl && !opts.host;
   let clockOffsetMs = 0;
+  let lastClockSyncAt = 0;
   let clockSyncInFlight: Promise<void> | null = null;
 
   // ---- per-account queue: entries first ----
@@ -217,42 +228,62 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     recordOutcome(res.ok);
     return body.data;
   }
+  /** One server/time measurement: the offset it gives and its round trip. */
+  async function measureClock(): Promise<{ offset: number; roundTrip: number }> {
+    const sentAt = now();
+    health.requests += 1;
+    health.lastAttemptAt = sentAt;
+    let res: Response;
+    try {
+      res = await doFetch(`${host}/openApi/swap/v2/server/time`, { method: "GET", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch (err) {
+      recordOutcome(false);
+      const timeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      throw new BingXError(`GET /openApi/swap/v2/server/time: ${timeout ? "timeout" : "network error"}`, null, timeout ? "timeout" : "network");
+    }
+    const receivedAt = now();
+    const roundTrip = receivedAt - sentAt;
+    const text = await res.text().catch(() => "");
+    let body: any;
+    try { body = parseLossless(text); } catch {
+      recordOutcome(false);
+      throw new BingXError(`GET /openApi/swap/v2/server/time: HTTP ${res.status}`, null, res.status >= 500 ? "network" : "http");
+    }
+    const code = Number(body?.code ?? -1);
+    const serverTime = Number(body?.data?.serverTime);
+    if (!res.ok || code !== 0 || !Number.isFinite(serverTime) || serverTime <= 0) {
+      recordOutcome(false);
+      const message = String(body?.msg ?? `HTTP ${res.status}`);
+      throw new BingXError(`GET /openApi/swap/v2/server/time: ${code} ${message}`.trim(), Number.isFinite(code) ? code : null, res.status >= 500 ? "network" : "exchange");
+    }
+    recordOutcome(true);
+    return { offset: serverTime - (sentAt + receivedAt) / 2, roundTrip };
+  }
   async function syncClock(): Promise<void> {
     if (!canSyncClock) throw new BingXError("Server-time sync is unavailable for this custom client", 109400, "exchange");
     if (clockSyncInFlight) return clockSyncInFlight;
     const sync = (async () => {
-      const sentAt = now();
-      health.requests += 1;
-      health.lastAttemptAt = sentAt;
-      let res: Response;
-      try {
-        res = await doFetch(`${host}/openApi/swap/v2/server/time`, { method: "GET", signal: AbortSignal.timeout(TIMEOUT_MS) });
-      } catch (err) {
-        recordOutcome(false);
-        const timeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-        throw new BingXError(`GET /openApi/swap/v2/server/time: ${timeout ? "timeout" : "network error"}`, null, timeout ? "timeout" : "network");
+      let best: { offset: number; roundTrip: number } | null = null;
+      let lastError: unknown = null;
+      for (let i = 0; i < CLOCK_SYNC_ATTEMPTS; i++) {
+        try {
+          const m = await measureClock();
+          if (m.roundTrip >= 0 && (!best || m.roundTrip < best.roundTrip)) best = m;
+          if (best && best.roundTrip <= CLOCK_SYNC_MAX_RTT_MS) break;
+        } catch (e) {
+          lastError = e;
+        }
+        if (i < CLOCK_SYNC_ATTEMPTS - 1) await sleep(300);
       }
-      const receivedAt = now();
-      const roundTrip = receivedAt - sentAt;
-      if (roundTrip < 0 || roundTrip > CLOCK_SYNC_MAX_RTT_MS) {
-        recordOutcome(false);
-        throw new BingXError(`GET /openApi/swap/v2/server/time: round trip ${roundTrip}ms is too slow to sync safely`, null, "timeout");
+      if (best && best.roundTrip <= CLOCK_SYNC_USABLE_RTT_MS) {
+        clockOffsetMs = best.offset;
+        lastClockSyncAt = Date.now();
+        return;
       }
-      const text = await res.text().catch(() => "");
-      let body: any;
-      try { body = parseLossless(text); } catch {
-        recordOutcome(false);
-        throw new BingXError(`GET /openApi/swap/v2/server/time: HTTP ${res.status}`, null, res.status >= 500 ? "network" : "http");
+      if (best) {
+        throw new BingXError(`GET /openApi/swap/v2/server/time: round trip ${best.roundTrip}ms is too slow to sync safely (${CLOCK_SYNC_ATTEMPTS} tries)`, null, "timeout");
       }
-      const code = Number(body?.code ?? -1);
-      const serverTime = Number(body?.data?.serverTime);
-      if (!res.ok || code !== 0 || !Number.isFinite(serverTime) || serverTime <= 0) {
-        recordOutcome(false);
-        const message = String(body?.msg ?? `HTTP ${res.status}`);
-        throw new BingXError(`GET /openApi/swap/v2/server/time: ${code} ${message}`.trim(), Number.isFinite(code) ? code : null, res.status >= 500 ? "network" : "exchange");
-      }
-      clockOffsetMs = serverTime - (sentAt + receivedAt) / 2;
-      recordOutcome(true);
+      throw lastError instanceof BingXError ? lastError : new BingXError("GET /openApi/swap/v2/server/time: network error", null, "network");
     })();
     clockSyncInFlight = sync;
     try {
@@ -312,6 +343,11 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     // A burst of signals: many requests wait for the same unblock moment and may hit the limit
     // again together — retried until it passes (with a small random spread), up to RATE_TOTAL_MS.
     const started = Date.now();
+    // Background re-sync of the clock (never waited for here): signed requests keep a fresh offset.
+    if (signed && canSyncClock && !clockSyncInFlight && Date.now() - lastClockSyncAt > CLOCK_RESYNC_MS) {
+      lastClockSyncAt = Date.now(); // one attempt per period even if it fails
+      void syncClock().catch(() => undefined);
+    }
     let timestampRetries = 0;
     let readRetries = 0;
     for (let attempt = 0; ; attempt++) {
