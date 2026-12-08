@@ -4,6 +4,7 @@ import { pool } from "@workspace/db";
 import { SetSubscriberSourcesBody, SetSubscriberSourcesParams, SetSubscriberSourcesResponse } from "@workspace/api-zod";
 import { announceRequest, botUsername, decide, isOwnerRow, send as sendTelegram, TEXT as SUB_TEXT, type Decision, type Term } from "../lib/subscriber-bot";
 import { getSourceSettings } from "../executor/store";
+import { telegramSender } from "../executor/telegram";
 import { LEVERAGE } from "../executor/accounts";
 import { limitRefusal, positionOverLimit } from "../executor/size-limits";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
@@ -725,6 +726,9 @@ router.post("/journal/trading-strategy", requireJournalSession, requireJournalOw
   const choice = strategyChoiceFrom(req.body);
   if ("error" in choice) return refuse(res, 422, choice.error, STRATEGY_ERRORS[choice.error] ?? "Неверная стратегия");
   const saved = await saveOwnerStrategy(pool, choice);
+  // Owner 2026-12-08: the CAB strategy of her own cabinet is confirmed in her Telegram like every other cabinet change.
+  await telegramSender(`Кабинет владельца · Crypto Alts Bullet\nСтратегия: ${describeTradingStrategy(saved)}`)
+    .catch(() => req.log.warn("owner cabinet notice failed"));
   res.json({ strategy: saved.strategy, patternExit: saved.patternExit ?? null,
     patterns: saved.patterns ?? [], strategyText: describeTradingStrategy(saved) });
 });
