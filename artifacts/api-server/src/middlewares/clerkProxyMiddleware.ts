@@ -19,7 +19,7 @@
  *   app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
  */
 
-import type { IncomingHttpHeaders } from 'http';
+import { ServerResponse, type IncomingHttpHeaders } from 'http';
 import type { Request, RequestHandler } from 'express';
 import { createProxyMiddleware, fixRequestBody } from 'http-proxy-middleware';
 import { recordClerkLoginFailure } from '../lib/security-monitor';
@@ -74,23 +74,40 @@ export function clerkProxyMiddleware(): RequestHandler {
       path.replace(new RegExp(`^${CLERK_PROXY_PATH}`), ''),
     on: {
       proxyReq: (proxyReq, req) => {
-        // The sign-in guard needs the submitted identifier; restore parsed JSON
-        // / form bodies so Clerk still receives the original request payload.
-        fixRequestBody(proxyReq, req as Request);
-        const protocol = req.headers['x-forwarded-proto'] || 'https';
-        const host = getClerkProxyHost(req) || '';
-        const proxyUrl = `${protocol}://${host}${CLERK_PROXY_PATH}`;
-
-        proxyReq.setHeader('Clerk-Proxy-Url', proxyUrl);
-        proxyReq.setHeader('Clerk-Secret-Key', secretKey);
-
-        const xff = req.headers['x-forwarded-for'];
-        const clientIp =
-          (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim() ||
-          req.socket?.remoteAddress ||
-          '';
-        if (clientIp) {
-          proxyReq.setHeader('X-Forwarded-For', clientIp);
+        // Owner 2026-12-08 (prod down 08:26–08:29 UTC, crash loop on sign-in): every header goes on BEFORE
+        // fixRequestBody — it writes the parsed sign-in body, which sends the headers, and the setHeader that
+        // followed threw ERR_HTTP_HEADERS_SENT uncaught: the whole process died (site, sign-in AND the executor).
+        // Anything that still fails here fails only this request.
+        try {
+          const protocol = req.headers['x-forwarded-proto'] || 'https';
+          const host = getClerkProxyHost(req) || '';
+          const proxyUrl = `${protocol}://${host}${CLERK_PROXY_PATH}`;
+          const xff = req.headers['x-forwarded-for'];
+          const clientIp =
+            (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim() ||
+            req.socket?.remoteAddress ||
+            '';
+          if (!proxyReq.headersSent) {
+            proxyReq.setHeader('Clerk-Proxy-Url', proxyUrl);
+            proxyReq.setHeader('Clerk-Secret-Key', secretKey);
+            if (clientIp) proxyReq.setHeader('X-Forwarded-For', clientIp);
+          }
+          // The sign-in guard needs the submitted identifier; restore parsed JSON
+          // / form bodies so Clerk still receives the original request payload.
+          fixRequestBody(proxyReq, req as Request);
+        } catch (err) {
+          console.error(`[clerk-proxy] request not proxied: ${(err as Error).message}`);
+          proxyReq.destroy(err as Error);
+        }
+      },
+      // Owner 2026-12-08: a failed proxy request answers 502 to that one client; it never crashes the process.
+      error: (err, _req, res) => {
+        console.error(`[clerk-proxy] ${err.message}`);
+        if (res instanceof ServerResponse) {
+          if (!res.headersSent) res.writeHead(502, { 'content-length': '0' });
+          res.end();
+        } else {
+          res.destroy();
         }
       },
       // Clerk's dynamic Frontend API responses (/v1/environment, /v1/client,
