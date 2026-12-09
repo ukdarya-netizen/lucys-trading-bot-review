@@ -133,8 +133,30 @@ export type Mgmt = {
   id: string; label: string; be: number | null; take: number | null;
   partial: { at: number; share: number } | null; trail: { act: number; gap: number } | null;
 };
+export type CabRealExitPolicy = { mgmt: Mgmt; maxHoldH: number };
 const mg = (id: string, label: string, p: Partial<Omit<Mgmt, "id" | "label">>): Mgmt =>
   ({ id, label, be: p.be ?? null, take: p.take ?? null, partial: p.partial ?? null, trail: p.trail ?? null });
+export const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
+/** New REAL CAB positions only; persisted through the existing mgmt/max_hold_h fields. */
+export function cabRealExitPolicy(pattern: string | null): CabRealExitPolicy | null {
+  if (pattern === "impulse_buy") {
+    return {
+      mgmt: mg(CAB_REAL_MGMT_ID, "CAB REAL Impulse Buy", {
+        be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 20 },
+      }),
+      maxHoldH: 120,
+    };
+  }
+  if (pattern === "stealth_breakout" || pattern === "neon_support_bounce") {
+    return {
+      mgmt: mg(CAB_REAL_MGMT_ID, `CAB REAL ${pattern}`, {
+        be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 10 },
+      }),
+      maxHoldH: 96,
+    };
+  }
+  return null;
+}
 /** The four ways the owner chose (2026-11-03). Ids match the Nihilist report. */
 export function nihilistStrategies(): Mgmt[] {
   return [

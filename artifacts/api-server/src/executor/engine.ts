@@ -23,7 +23,7 @@ import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position 
 import { LEVERAGE, marginFor, type Account } from "./accounts";
 import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
 import {
-  SIGNAL_TTL_MS, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
+  CAB_REAL_MGMT_ID, SIGNAL_TTL_MS, cabRealExitPolicy, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
 } from "./plan";
 import {
@@ -279,7 +279,10 @@ export function createExecutor(deps: {
     if (a.subscriberId !== null && (!a.sources.has(sig.source) || !src.subscribers)) return;
     const nh = sig.source === "nihilist" ? src : null;
     const nhSettings = nh ? await getNihilistSettings(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`, nh.strategy) : null;
-    const mgmt = nhSettings ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy) : null;
+    const cabRealPolicy = sig.source === "cab" && a.env === "real" ? cabRealExitPolicy(sig.pattern) : null;
+    const mgmt = nhSettings
+      ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy)
+      : cabRealPolicy?.mgmt ?? null;
     // Bitcoin MM (owner 2026-11-14): its own settings — template per pattern family, size, leverage, margin reserve.
     // Led by its commands (half at target 1 + stop to entry, the rest at target 2, holding time): no take of the bot.
     const mm = sig.source === "btc" ? await getBtcMm(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`) : null;
@@ -290,7 +293,8 @@ export function createExecutor(deps: {
       // the account's take is not applied to it (owner 2026-11-03).
       // Nihilist: the take of its strategy (none when Nihilist leads); CAB: the account's take.
       pattern: sig.pattern, env: a.env, take_pct: mm ? null : mgmt ? (mgmt.id === "source" ? null : mgmt.take) : takeFor(a.strategy, sig.symbol), signal_at: new Date(sig.signalAt),
-      received_at: new Date(sig.receivedAt), stop_price: sig.stop, mgmt: mgmt?.id ?? null, max_hold_h: sig.maxHoldH ?? null,
+      received_at: new Date(sig.receivedAt), stop_price: sig.stop, mgmt: mgmt?.id ?? null,
+      max_hold_h: cabRealPolicy?.maxHoldH ?? sig.maxHoldH ?? null,
     });
     if (!t) return; // already handled
     try {
@@ -956,8 +960,14 @@ export function createExecutor(deps: {
       if (!fresh || fresh.status !== "open" || fresh.stop_price === null) return;
       t = fresh;
     }
-    const m = nihilistStrategy(t.mgmt);
+    const m = t.mgmt === CAB_REAL_MGMT_ID && t.source === "cab" && t.env === "real"
+      ? cabRealExitPolicy(t.pattern)?.mgmt ?? null
+      : nihilistStrategy(t.mgmt);
     if (t.max_hold_h && t.opened_at && now() - t.opened_at.getTime() >= t.max_hold_h * 3_600_000) { await closeMarket(rt, t, "timeout"); return; }
+    if (!m) {
+      log("executor: CAB REAL exit policy no longer matches its pattern", { tradeId: t.id, pattern: t.pattern });
+      return;
+    }
     const q = await rt.ex.ticker(t.symbol, "normal");
     if (!(q.last > 0)) return;
     const peak = Math.max(t.peak_pct ?? 0, movePct(t.side, t.entry_price!, q.last));
