@@ -19,7 +19,7 @@ import { closeReasonText, isCancelReason } from "./texts";
 import { createIntakeHandler, getIntakeHealthSnapshot } from "./intake";
 import { ensureExecutorTables, getSourceSettings, saveSourceSettings, type SourceSettings } from "./store";
 import { BTC_MAX_LEVERAGE, FAMILIES, getBtcMm } from "./btcmm";
-import { nihilistStrategies, nihilistStrategy } from "./plan";
+import { nihilistStrategies, tradeMgmt } from "./plan";
 import { getNihilistSettings } from "./nihilist-settings";
 import { missingSourceSignals, sourceActionKind, type SourceSyncStatus } from "./source-state";
 import { pumpTelegram, telegramOutboxStatus, telegramSender } from "./telegram";
@@ -242,7 +242,7 @@ function tradeView(t: any) {
     id: t.id, accountId: t.account_id, source: t.source, sourceName: SOURCE_NAME[t.source] ?? t.source, sourceSignalId: t.source_signal_id,
     symbol: t.symbol, side: t.side, pattern: t.pattern, env: t.env, status: t.status, statusText: STATUS_TEXT[t.status] ?? t.status,
     reason: reasonKey ?? null, reasonText, takePct: n(t.take_pct), cancelled: t.status === "closed" && isCancelReason(t.close_reason),
-    leverage: n(t.leverage) ?? 10, mgmt: t.mgmt ?? null, mgmtLabel: t.mgmt ? nihilistStrategy(t.mgmt).label : null, peakPct: n(t.peak_pct),
+    leverage: n(t.leverage) ?? 10, mgmt: t.mgmt ?? null, mgmtLabel: t.mgmt ? tradeMgmt(t)?.label ?? null : null, peakPct: n(t.peak_pct),
     signalAt: iso(t.signal_at), receivedAt: iso(t.received_at), entrySentAt: iso(t.entry_sent_at), openedAt: iso(t.opened_at), closedAt: iso(t.closed_at),
     entryDelaySec: sentAt ? Math.round((sentAt - new Date(t.received_at).getTime()) / 100) / 10 : null,
     qty: n(t.qty), entryPrice: n(t.entry_price), stopPrice: n(t.stop_price), takePrice: n(t.take_price),

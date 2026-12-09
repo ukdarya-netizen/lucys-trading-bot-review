@@ -141,7 +141,7 @@ export const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
 export function cabRealExitPolicy(pattern: string | null): CabRealExitPolicy | null {
   if (pattern === "impulse_buy") {
     return {
-      mgmt: mg(CAB_REAL_MGMT_ID, "CAB REAL Impulse Buy", {
+      mgmt: mg(CAB_REAL_MGMT_ID, "20% на +10%, остаток в безубыток, трейлинг с +20% на 20 п.п., 5 дней", {
         be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 20 },
       }),
       maxHoldH: 120,
@@ -149,13 +149,22 @@ export function cabRealExitPolicy(pattern: string | null): CabRealExitPolicy | n
   }
   if (pattern === "stealth_breakout" || pattern === "neon_support_bounce") {
     return {
-      mgmt: mg(CAB_REAL_MGMT_ID, `CAB REAL ${pattern}`, {
+      mgmt: mg(CAB_REAL_MGMT_ID, "20% на +10%, безубыток +10%, трейлинг с +20% на 10 п.п., 4 дня", {
         be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 10 },
       }),
       maxHoldH: 96,
     };
   }
   return null;
+}
+/**
+ * Owner 2026-12-09: the management of a trade by its stored mgmt id — the CAB REAL partial-fixation policy of its
+ * pattern, else the Nihilist way. Every label / step must go through this (nihilistStrategy alone would call a
+ * CAB REAL trade «Полностью как торгует Нигилист»).
+ */
+export function tradeMgmt(t: { mgmt: string | null; source: string; pattern: string | null }): Mgmt | null {
+  if (t.mgmt === CAB_REAL_MGMT_ID) return t.source === "cab" ? cabRealExitPolicy(t.pattern)?.mgmt ?? null : null;
+  return nihilistStrategy(t.mgmt);
 }
 /** The four ways the owner chose (2026-11-03). Ids match the Nihilist report. */
 export function nihilistStrategies(): Mgmt[] {

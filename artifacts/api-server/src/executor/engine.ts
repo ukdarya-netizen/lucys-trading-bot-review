@@ -23,7 +23,7 @@ import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position 
 import { LEVERAGE, marginFor, type Account } from "./accounts";
 import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
 import {
-  CAB_REAL_MGMT_ID, SIGNAL_TTL_MS, cabRealExitPolicy, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
+  SIGNAL_TTL_MS, cabRealExitPolicy, tradeMgmt, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
 } from "./plan";
 import {
@@ -449,9 +449,10 @@ export function createExecutor(deps: {
         capNote,
         mapNote,
         cur.take_price ? `Тейк ${fmt(cur.take_price)} (+${cur.take_pct}%)`
-          : takeError ? `Тейк +${cur.take_pct}% не выставлен: ${takeError}. Бот повторит через 20 с` : "Тейка нет: выход по стопу и командам источника",
+          : takeError ? `Тейк +${cur.take_pct}% не выставлен: ${takeError}. Бот повторит через 20 с`
+          : cur.mgmt && cur.mgmt !== "source" ? "" : "Тейка нет: выход по стопу и командам источника",
         cur.source === "btc" ? "Ведёт Bitcoin MM: 50% на цели 1 и стоп в безубыток, остаток на цели 2, время удержания"
-          : cur.mgmt && cur.mgmt !== "source" ? `Ведёт торговый бот: ${nihilistStrategy(cur.mgmt).label}` : cur.mgmt === "source" ? "Ведёт Нигилист: его стопы и закрытия" : "",
+          : cur.mgmt && cur.mgmt !== "source" ? `Ведёт торговый бот: ${tradeMgmt(cur)?.label ?? cur.mgmt}` : cur.mgmt === "source" ? "Ведёт Нигилист: его стопы и закрытия" : "",
         late !== null ? `Ордер отправлен через ${late.toFixed(1)} с после получения сигнала` : "",
       ].filter(Boolean).join("\n"));
     }
@@ -960,9 +961,7 @@ export function createExecutor(deps: {
       if (!fresh || fresh.status !== "open" || fresh.stop_price === null) return;
       t = fresh;
     }
-    const m = t.mgmt === CAB_REAL_MGMT_ID && t.source === "cab" && t.env === "real"
-      ? cabRealExitPolicy(t.pattern)?.mgmt ?? null
-      : nihilistStrategy(t.mgmt);
+    const m = tradeMgmt(t);
     if (t.max_hold_h && t.opened_at && now() - t.opened_at.getTime() >= t.max_hold_h * 3_600_000) { await closeMarket(rt, t, "timeout"); return; }
     if (!m) {
       log("executor: CAB REAL exit policy no longer matches its pattern", { tradeId: t.id, pattern: t.pattern });
