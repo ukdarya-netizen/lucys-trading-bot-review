@@ -24,7 +24,7 @@ import { LEVERAGE, marginFor, type Account } from "./accounts";
 import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
 import { getPatternSizes, sizeScope } from "./pattern-sizes";
 import {
-  SIGNAL_TTL_MS, cabRealExitPolicy, tradeMgmt, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
+  ENTRY_ATTEMPTS, SIGNAL_TTL_MS, cabRealExitPolicy, tradeMgmt, closeSide, entryLimitPrice, entryPriceLimit, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
 } from "./plan";
 import {
@@ -77,7 +77,7 @@ export const REASON_TEXT: Record<string, string> = {
   size_limit: "превышен лимит суммы позиции (CAB до 5 000, Нигилист до 10 000)",
   below_min_quantity: "размер меньше минимального лота",
   below_min_notional: "сумма меньше минимальной на бирже",
-  not_filled: "цена ушла больше чем на 0,5% — ордер не исполнился",
+  not_filled: "цена ушла дальше допуска входа — 3 попытки по свежей цене не исполнились",
   entry_rejected: "биржа отклонила ордер",
   entry_not_found: "ордер не дошёл до BingX: ни ордера, ни позиции на бирже",
   source_cancelled: "сигнал отменён источником",
@@ -361,39 +361,59 @@ export function createExecutor(deps: {
         }
       }
 
-      const cid = clientId(rt, sig.sourceSignalId);
-      const params = {
-        symbol: exSymbol(sig.symbol), side: openSide(sig.side), positionSide: posSide(sig.side), type: "LIMIT", timeInForce: "IOC",
-        price: entryLimitPrice(sig.side, q, c), quantity: size.qty, clientOrderId: cid,
-        stopLoss: JSON.stringify({ type: "STOP_MARKET", stopPrice: Number(stopAt(sig.side, sig.stop, c)), workingType: TRIGGER_PRICE }),
-      };
+      const baseCid = clientId(rt, sig.sourceSignalId);
+      // Owner 2026-12-11: up to ENTRY_ATTEMPTS IOC orders, each at the fresh price +0.5 %, never above the entry
+      // limit (a tenth of the way to the stop, 0.5–1.5 % from the price at the signal). Each attempt has its own id.
+      const priceLimit = entryPriceLimit(sig.side, price, sig.stop);
       let order: Order | null = null;
       // Recheck after exchange preparation; a pause also stops work queued before the click.
       if (!await deps.entryAllowed(a, sig.releasedAt, sig.source).catch(() => false)) {
         return skip(rt, t, "account_paused", false);
       }
-      await updateTrade(t.id, { client_order_id: cid, entry_sent_at: new Date(now()) });
-      try {
-        order = await rt.ex.placeOrder(params, "entry");
-      } catch (e) {
-        if (!(e instanceof BingXError) || !e.ambiguous) return fail(rt, t, "entry_rejected", e instanceof Error ? e.message : "");
-        // The order may be on the exchange: look for it by its id, never send a second one.
-        for (let i = 0; i < 4 && !order; i++) {
-          await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
-          order = await rt.ex.queryOrder(sig.symbol, { clientOrderId: cid }, "entry").catch(() => null);
+      let quote = q;
+      let lastAsk = price;
+      for (let attempt = 1; attempt <= ENTRY_ATTEMPTS; attempt++) {
+        if (attempt > 1) {
+          await new Promise((r) => setTimeout(r, 300));
+          quote = await rt.ex.ticker(sig.symbol, "entry");
+          lastAsk = sig.side === "long" ? quote.ask : quote.bid;
+          const beyond = sig.side === "long" ? lastAsk > priceLimit.limit : lastAsk < priceLimit.limit;
+          if (beyond || !stopValid(sig.side, sig.stop, lastAsk)) break; // ran away (or through the stop): no chase
         }
-        if (!order) {
-          await updateTrade(t.id, { status: "unknown", reason: "entry_ambiguous" });
-          await event(a.id, t, "entry_ambiguous", { message: e.message });
-          return; // the reconciler adopts the position if it exists, else fails the trade
+        const cid = attempt === 1 ? baseCid : `${baseCid}r${attempt}`;
+        const params = {
+          symbol: exSymbol(sig.symbol), side: openSide(sig.side), positionSide: posSide(sig.side), type: "LIMIT", timeInForce: "IOC",
+          price: entryLimitPrice(sig.side, quote, c, priceLimit.limit), quantity: size.qty, clientOrderId: cid,
+          stopLoss: JSON.stringify({ type: "STOP_MARKET", stopPrice: Number(stopAt(sig.side, sig.stop, c)), workingType: TRIGGER_PRICE }),
+        };
+        await updateTrade(t.id, { client_order_id: cid, entry_sent_at: new Date(now()) });
+        order = null;
+        try {
+          order = await rt.ex.placeOrder(params, "entry");
+        } catch (e) {
+          if (!(e instanceof BingXError) || !e.ambiguous) return fail(rt, t, "entry_rejected", e instanceof Error ? e.message : "");
+          // The order may be on the exchange: look for it by its id, never send a second one.
+          for (let i = 0; i < 4 && !order; i++) {
+            await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+            order = await rt.ex.queryOrder(sig.symbol, { clientOrderId: cid }, "entry").catch(() => null);
+          }
+          if (!order) {
+            await updateTrade(t.id, { status: "unknown", reason: "entry_ambiguous" });
+            await event(a.id, t, "entry_ambiguous", { message: e.message });
+            return; // the reconciler adopts the position if it exists, else fails the trade
+          }
         }
+        const sent: Order = order!;
+        if (!(sent.executedQty > 0) || !["FILLED", "PARTIALLY_FILLED"].includes(sent.status)) {
+          const again: Order | null = sent.orderId ? await rt.ex.queryOrder(sig.symbol, { orderId: sent.orderId }, "entry").catch(() => null) : null;
+          if (again) order = again;
+        }
+        if (order!.executedQty > 0) break;
+        await event(a.id, t, "entry_not_filled", { attempt, limit: params.price, ask: lastAsk });
       }
-      if (!(order.executedQty > 0) || !["FILLED", "PARTIALLY_FILLED"].includes(order.status)) {
-        const again = order.orderId ? await rt.ex.queryOrder(sig.symbol, { orderId: order.orderId }, "entry").catch(() => null) : null;
-        if (again) order = again;
-      }
+      if (!order) return fail(rt, t, "not_filled", `допуск ${(priceLimit.pct * 100).toFixed(1)}% от ${fmt(price)}, цена ${fmt(lastAsk)}`);
       await updateTrade(t.id, { entry_order_id: order.orderId || null });
-      if (!(order.executedQty > 0)) return fail(rt, t, "not_filled");
+      if (!(order.executedQty > 0)) return fail(rt, t, "not_filled", `допуск ${(priceLimit.pct * 100).toFixed(1)}% от ${fmt(price)}, цена ${fmt(lastAsk)}`);
       await event(a.id, t, "entry_filled", { orderId: order.orderId, qty: order.executedQty, avg: order.avgPrice });
       await protect(rt, (await tradeById(t.id))!, true);
     } catch (e) {
