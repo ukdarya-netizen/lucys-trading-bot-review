@@ -86,7 +86,14 @@ export function MainAccountToggles() {
       </div>
       {acc.data ? <BotTrading key={`t-${tab}`} source={tab} d={d} info={acc.data} onSaved={refetch} />
         : <p className={`text-sm ${acc.error ? "text-destructive" : "text-muted-foreground"}`}>{acc.error ? `Счета не загрузились: ${(acc.error as Error).message}` : "Загрузка счетов…"}</p>}
-      {tab === "cab" ? <OwnerStrategyCard /> : tab === "nihilist" ? <NihilistStrategyChoice d={d} onSaved={refetch} /> : (
+      {tab === "cab" ? (
+        // Owner 2026-12-11: the CAB size lives in the strategy choice — one general size under the strategies,
+        // or a size per pattern inside «По паттернам».
+        <OwnerStrategyCard
+          sizing={{ saved: {}, general: { mode: d.cab.settings.allocationMode, value: d.cab.settings.allocationValue },
+            asset, equity: account?.balance?.equity ?? null, leverage: LEVERAGE }}
+          generalSize={<SizeEditor source="cab" d={d} mode={mode} onSaved={refetch} />} />
+      ) : tab === "nihilist" ? <NihilistStrategyChoice d={d} onSaved={refetch} /> : (
         <BtcMmSettings key={`mm-${mode}`} saved={d.btc.mm} families={d.btc.families} maxLeverage={d.btc.maxLeverage}
           savePath="/journal/executor/btcmm-settings" onSaved={refetch} equity={account?.balance?.equity ?? null} asset={asset} ownerNote />
       )}
@@ -232,7 +239,8 @@ function BotTrading({ source, d, info, onSaved }: { source: Source; d: Status; i
       <BotAccountChoice source={source} info={info} onSaved={onSaved} />
       <div className="border-t border-border pt-3"><BotSwitch source={source} info={info} onSaved={onSaved} /></div>
       {/* Bitcoin MM: its size, leverage and reserve are in its own card below. */}
-      {source !== "btc" && <SizeEditor source={source} d={d} mode={mode} onSaved={onSaved} />}
+      {/* CAB: its size is in the strategy choice below (owner 2026-12-11). */}
+      {source === "nihilist" && <SizeEditor source={source} d={d} mode={mode} onSaved={onSaved} />}
     </section>
   );
 }

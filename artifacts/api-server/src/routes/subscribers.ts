@@ -7,6 +7,8 @@ import { getSourceSettings } from "../executor/store";
 import { telegramSender } from "../executor/telegram";
 import { LEVERAGE } from "../executor/accounts";
 import { limitRefusal, positionOverLimit } from "../executor/size-limits";
+import { describePatternSizes, getPatternSizes, parsePatternSizes, patternLabel, patternSizeOverLimit, savePatternSizes, sizeScope } from "../executor/pattern-sizes";
+import { ownerBotEquity } from "../executor/index";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
@@ -300,6 +302,7 @@ router.get("/me/subscription", async (req, res) => {
     telegramBot: await botUsername().catch(() => null),
     positionChoices: { leverage: SUBSCRIBER_LEVERAGE_CHOICES, allocation: ALLOCATION_LIMITS },
     sizeLimitPause: await sizeLimitPause(row).catch(() => []),
+    patternSizes: await getPatternSizes(sizeScope(row.id as number)).catch(() => ({})),
   });
 });
 
@@ -491,6 +494,18 @@ router.post("/me/strategy", async (req, res) => {
   const choice = strategyChoiceFrom(req.body);
   if ("error" in choice) return refuse(res, 422, choice.error, STRATEGY_ERRORS[choice.error] ?? "Неверная стратегия");
   if (row.trading_enabled) return refuse(res, 409, "trading_running", "Сначала остановите торговлю");
+  // Owner 2026-12-11: «По паттернам» — a size per pattern (only the chosen ones), within the CAB position limit.
+  const ps = parsePatternSizes((req.body as any)?.patternSizes, choice.patterns ?? []);
+  if (!ps.ok) return refuse(res, 422, "pattern_sizes", ps.message);
+  if (Object.keys(ps.sizes).length) {
+    const needsEquity = Object.values(ps.sizes).some((a) => a?.mode === "percent");
+    const equity = needsEquity ? await subscriberEquity(row).catch(() => null) : null;
+    const over = patternSizeOverLimit(ps.sizes, equity, LEVERAGE);
+    if (over) {
+      const asset = subscriberAccount(row) === "real" ? "USDT" : "VST";
+      return refuse(res, 422, "size_limit", `${patternLabel(over.pattern)}: ${limitRefusal({ source: "cab", position: over.position, limit: over.limit }, asset)}`);
+    }
+  }
   await pool.query(
     `UPDATE subscribers SET strategy = $2, pattern_exit = $3, patterns = $4,
        version = version + 1, updated_at = now() WHERE id = $1`,
@@ -498,9 +513,11 @@ router.post("/me/strategy", async (req, res) => {
   {
     const resolved = subscriberTradingStrategy({ strategy: choice.strategy, pattern_exit: choice.patternExit,
       patterns: choice.patterns?.join(",") ?? null });
-    notifyOwner(row, [`Стратегия изменена: ${resolved ? describeTradingStrategy(resolved) : choice.strategy}.`]);
+    await savePatternSizes(sizeScope(row.id as number), choice.strategy === "patterns" ? ps.sizes : {});
+    const sizesText = choice.strategy === "patterns" ? describePatternSizes(ps.sizes) : "";
+    notifyOwner(row, [`Стратегия изменена: ${resolved ? describeTradingStrategy(resolved) : choice.strategy}.${sizesText ? ` Размеры: ${sizesText}.` : ""}`]);
   }
-  res.json(choice);
+  res.json({ ...choice, patternSizes: choice.strategy === "patterns" ? ps.sizes : {} });
 });
 
 // Telegram of the subscriber (owner 2026-11-03, as CAB): Chat ID from /start in the trading bot's Telegram.
@@ -705,6 +722,7 @@ router.get("/journal/trading-strategy", requireJournalSession, requireJournalOwn
     strategy: current.strategy, patternExit: current.patternExit ?? null,
     patterns: current.patterns ?? [], strategyText: describeTradingStrategy(current),
     updatedAt: current.updatedAt, choices: strategyChoices(),
+    patternSizes: await getPatternSizes("owner").catch(() => ({})),
   });
 });
 
@@ -725,12 +743,23 @@ router.get("/journal/strategy-paper", requireJournalSession, requireJournalOwner
 router.post("/journal/trading-strategy", requireJournalSession, requireJournalOwner, async (req, res) => {
   const choice = strategyChoiceFrom(req.body);
   if ("error" in choice) return refuse(res, 422, choice.error, STRATEGY_ERRORS[choice.error] ?? "Неверная стратегия");
+  // Owner 2026-12-11: «По паттернам» — a size per pattern (only the chosen ones), within the CAB position limit.
+  const ps = parsePatternSizes((req.body as any)?.patternSizes, choice.patterns ?? []);
+  if (!ps.ok) return refuse(res, 422, "pattern_sizes", ps.message);
+  if (Object.keys(ps.sizes).length) {
+    const { equity, asset } = await ownerBotEquity("cab");
+    const over = patternSizeOverLimit(ps.sizes, equity, LEVERAGE);
+    if (over) return refuse(res, 422, "size_limit", `${patternLabel(over.pattern)}: ${limitRefusal({ source: "cab", position: over.position, limit: over.limit }, asset)}`);
+  }
   const saved = await saveOwnerStrategy(pool, choice);
+  const sizes = choice.strategy === "patterns" ? ps.sizes : {};
+  await savePatternSizes("owner", sizes);
+  const sizesText = describePatternSizes(sizes);
   // Owner 2026-12-08: the CAB strategy of her own cabinet is confirmed in her Telegram like every other cabinet change.
-  await telegramSender(`Кабинет владельца · Crypto Alts Bullet\nСтратегия: ${describeTradingStrategy(saved)}`)
+  await telegramSender(`Кабинет владельца · Crypto Alts Bullet\nСтратегия: ${describeTradingStrategy(saved)}${sizesText ? `\nРазмеры: ${sizesText}` : ""}`)
     .catch(() => req.log.warn("owner cabinet notice failed"));
   res.json({ strategy: saved.strategy, patternExit: saved.patternExit ?? null,
-    patterns: saved.patterns ?? [], strategyText: describeTradingStrategy(saved) });
+    patterns: saved.patterns ?? [], strategyText: describeTradingStrategy(saved), patternSizes: sizes });
 });
 
 // Owner: allow / forbid the REAL account for a person. Forbidding stops new

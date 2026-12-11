@@ -349,6 +349,13 @@ export async function executorTradeEvents(id: number): Promise<unknown> {
 }
 
 /** Owner saves one source's trading settings (CAB or Nihilist); returns the error code when the input is wrong. */
+/** Owner 2026-12-11: equity and money of the owner's account that trades this bot (null when BingX does not answer). */
+export async function ownerBotEquity(source: string): Promise<{ equity: number | null; asset: string }> {
+  const rt = executor ? [...executor.runtimes.values()].find((r) => r.acct.subscriberId === null && r.acct.sources.has(source)) : undefined;
+  const equity = rt ? (await rt.ex.balance("normal").catch(() => null))?.equity ?? null : null;
+  return { equity, asset: rt?.acct.env === "vst" ? "VST" : "USDT" };
+}
+
 export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promise<{ ok: true; settings: SourceSettings } | { ok: false; code: string; message?: string }> {
   if (!b || typeof b !== "object") return { ok: false, code: "invalid_payload" };
   const cur = await getSourceSettings(source);
