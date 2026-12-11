@@ -27,10 +27,27 @@ export function entryQuantity(sz: Sizing, price: number, c: Contract): { qty: st
   return { qty, notional: q * price };
 }
 
-export function entryLimitPrice(side: Side, quote: { ask: number; bid: number }, c: Contract): string {
-  return side === "long"
-    ? decimalAt(quote.ask * (1 + ENTRY_SLIPPAGE), c.pricePrecision, "ceil")
-    : decimalAt(quote.bid * (1 - ENTRY_SLIPPAGE), c.pricePrecision, "floor");
+export function entryLimitPrice(side: Side, quote: { ask: number; bid: number }, c: Contract, ceiling?: number): string {
+  if (side === "long") {
+    const p = quote.ask * (1 + ENTRY_SLIPPAGE);
+    return decimalAt(ceiling !== undefined ? Math.min(p, ceiling) : p, c.pricePrecision, ceiling !== undefined && p > ceiling ? "floor" : "ceil");
+  }
+  const p = quote.bid * (1 - ENTRY_SLIPPAGE);
+  return decimalAt(ceiling !== undefined ? Math.max(p, ceiling) : p, c.pricePrecision, ceiling !== undefined && p < ceiling ? "ceil" : "floor");
+}
+
+/**
+ * Owner 2026-12-11 (CAB BSB not opened: «цена ушла больше чем на 0,5%»): how far from the price at the signal the
+ * entry may still fill — a tenth of the way to the stop, never less than 0.5 % and never more than 1.5 %
+ * (stop −10 % → 1 %, −6 % → 0.6 %, −15 % → 1.5 %). The bot tries up to ENTRY_ATTEMPTS times with a fresh price
+ * inside that limit instead of giving up after one missed IOC; above it the price has run away and the trade is
+ * not opened — it would be bought at the top of the move with the stop where the source has it.
+ */
+export const ENTRY_ATTEMPTS = 3;
+export function entryPriceLimit(side: Side, price: number, stop: number): { limit: number; pct: number } {
+  const stopPct = Math.abs(price - stop) / price;
+  const pct = Math.min(0.015, Math.max(ENTRY_SLIPPAGE, stopPct / 10));
+  return { limit: side === "long" ? price * (1 + pct) : price * (1 - pct), pct };
 }
 
 /**
