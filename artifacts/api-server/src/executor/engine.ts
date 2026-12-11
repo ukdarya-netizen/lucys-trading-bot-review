@@ -22,6 +22,7 @@ import { pool } from "@workspace/db";
 import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position } from "./bingx";
 import { LEVERAGE, marginFor, type Account } from "./accounts";
 import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
+import { getPatternSizes, sizeScope } from "./pattern-sizes";
 import {
   SIGNAL_TTL_MS, cabRealExitPolicy, tradeMgmt, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
@@ -329,8 +330,13 @@ export function createExecutor(deps: {
         return skip(rt, t, "symbol_scale_mismatch", true, `${sigIn.symbol} → ${sig.symbol}: цена ${fmt(price)}, стоп после пересчёта ${fmt(sig.stop)}`);
       }
       // The owner's account takes Nihilist's own size; a subscriber keeps the size of their cabinet.
+      // Owner 2026-12-11: CAB «По паттернам» — the pattern's own size when one is set, else the general size.
+      const patternSize = !plan && sig.source === "cab" && a.strategy.name === "patterns" && sig.pattern
+        ? (await getPatternSizes(sizeScope(a.subscriberId)).catch(() => ({} as Record<string, never>)))[sig.pattern] ?? null
+        : null;
       const margin = plan
         ? marginFor({ ...a, allocation: plan.alloc }, bal.equity)
+        : patternSize ? marginFor({ ...a, allocation: patternSize }, bal.equity)
         : a.subscriberId === null ? marginFor({ ...a, allocation: { mode: src.allocationMode, value: src.allocationValue } }, bal.equity) : marginFor(a, bal.equity);
       // Owner 2026-12-06: the bot's limit on the position (CAB 5 000, Nihilist 10 000; BTC has its own size). Over it the
       // trade is not opened and the account holder is told to change the size; checked again at every signal.

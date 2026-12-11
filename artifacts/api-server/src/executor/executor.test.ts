@@ -14,10 +14,11 @@ import { syncSource } from "./index";
 import { parseCommand, parseSignal } from "./intake";
 import { releaseAmount, resolveStrategy, topUpAmount } from "./plan";
 import { positionOverLimit } from "./size-limits";
+import { savePatternSizes } from "./pattern-sizes";
 import { ensureExecutorTables } from "./store";
 import type { SourceSyncStatus } from "./source-state";
 
-const fake = createFakeBingX({ equity: 10_000, prices: { "BIRB-USDT": 100, "IDOL-USDT": 2, "BTC-USDT": 60000, "ZZZ-USDT": 100, "YYY-USDT": 100, "AAA-USDT": 100, "CCC-USDT": 100, "RECON-USDT": 100, "MOG-USDT": 0.0000005, "CNA-USDT": 100, "CNB-USDT": 100, "CNC-USDT": 100, "CND-USDT": 100, "MRG-USDT": 100, "PRV-USDT": 100, "PRW-USDT": 100, "RLS-USDT": 100 } });
+const fake = createFakeBingX({ equity: 10_000, prices: { "BIRB-USDT": 100, "IDOL-USDT": 2, "BTC-USDT": 60000, "ZZZ-USDT": 100, "YYY-USDT": 100, "AAA-USDT": 100, "CCC-USDT": 100, "RECON-USDT": 100, "MOG-USDT": 0.0000005, "CNA-USDT": 100, "CNB-USDT": 100, "CNC-USDT": 100, "CND-USDT": 100, "MRG-USDT": 100, "PRV-USDT": 100, "PRW-USDT": 100, "RLS-USDT": 100, "PSZ-USDT": 100, "PSL-USDT": 100 } });
 let host = "";
 const sent: string[] = [];
 let strategy = resolveStrategy({ strategy: "take5" });
@@ -739,6 +740,25 @@ test("position limit math: margin × leverage over the bot's limit; BTC has none
   assert.equal(positionOverLimit("nihilist", 1_000, 10), null);
   assert.equal(positionOverLimit("nihilist", 1_001, 10)?.limit, 10_000);
   assert.equal(positionOverLimit("btc", 1_000_000, 50), null);
+});
+
+test("owner 2026-12-11: CAB «По паттернам» — a pattern trades its own size; a pattern without one the general size", async () => {
+  await savePatternSizes("owner", { impulse_buy: { mode: "amount", value: 50 } });
+  strategy = resolveStrategy({ strategy: "patterns", patterns: "impulse_buy,liquidation_cascade", pattern_exit: "follow_cab" });
+  const psig = (id: number, symbol: string, pattern: string) => {
+    const p = parseSignal({ sourceSignalId: `cab-signal-${id}`, patternId: pattern, confirmationStatus: "confirmed",
+      signalAt: new Date().toISOString(), symbol, side: "buy", orderType: "market", quantity: "1", referencePrice: "100", stopLoss: "91" }, "cab", Date.now());
+    assert.ok(p.ok, JSON.stringify(p)); return p.value;
+  };
+  fake.setPrice("PSZ-USDT", 100); fake.setPrice("PSL-USDT", 100);
+  await ex.onSignal(psig(80001, "PSZUSDT", "impulse_buy"));
+  await ex.onSignal(psig(80002, "PSLUSDT", "liquidation_cascade"));
+  const ib = await trade(80001); const lc = await trade(80002);
+  assert.equal(ib.status, "open", JSON.stringify(ib));
+  assert.ok(Math.abs(Number(ib.margin) - 50) < 1.5, `IB margin ${ib.margin}`);
+  assert.ok(Math.abs(Number(lc.margin) - 50) > 5, `LC trades the general size, margin ${lc.margin}`);
+  await savePatternSizes("owner", {});
+  strategy = resolveStrategy({ strategy: "take5" });
 });
 
 test("source-sync failures and unsettled trades never report a match; three fresh clean passes confirm recovery once", async (t) => {

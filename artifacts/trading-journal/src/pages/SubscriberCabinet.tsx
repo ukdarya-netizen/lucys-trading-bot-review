@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, KeyRound, LogOut, Play, ShieldX, Square, Target } from "lucide-react";
 import { BrandLockup } from "@/components/brand";
 import { BotBrand, BOT_BRAND_NAMES, BOT_SOURCES, type BotSource } from "@/components/BotBrand";
-import { StrategyPicker, type StrategyChoices } from "@/components/strategy-picker";
+import { StrategyPicker, type Allocation, type StrategyChoices } from "@/components/strategy-picker";
 import { BtcMmSettings, type BtcMm, type BtcMmFamily } from "@/components/BtcMm";
 import { StrategySection } from "@/components/StrategyCard";
 import { NihilistSideSettings, type NihilistSettings, type NihilistStrategyChoice } from "@/components/NihilistSideSettings";
@@ -22,6 +22,8 @@ type SubscriptionResponse = {
   telegramBot: string | null;
   /** Owner 2026-12-06: bots paused because the size went over the position limit (after the last settings change). */
   sizeLimitPause?: SizePause[];
+  /** Owner 2026-12-11: CAB «По паттернам» — the size of each chosen pattern. */
+  patternSizes?: Partial<Record<string, Allocation>>;
 };
 type SizePause = { source: string; position: number; limit: number; asset: string; at: string };
 
@@ -149,7 +151,7 @@ type SourcesInfo = {
 };
 
 /** How trades are led (owner 2026-11-03): one tab per chosen bot — its strategy, same look as the owner's «Стратегии». 2026-11-14: Bitcoin Margin Master — its own tab. */
-function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices: StrategyChoices; onChanged: () => void }) {
+function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscription; choices: StrategyChoices; patternSizes: Partial<Record<string, Allocation>>; onChanged: () => void }) {
   const client = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   // Owner 2026-11-06: the subscriber chooses by the numbers — each card shows what that way of leading
@@ -182,7 +184,7 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
   const btc = useQuery({ queryKey: ["me-btcmm"], queryFn: () => api<{ settings: BtcMm; maxLeverage: number; families: BtcMmFamily[] }>("/me/btcmm-settings"),
     enabled: sources.includes("btc") });
   const choose = useMutation({
-    mutationFn: (choice: { strategy: string; patternExit?: string; patterns?: string[] }) =>
+    mutationFn: (choice: { strategy: string; patternExit?: string; patterns?: string[]; patternSizes?: Record<string, Allocation> }) =>
       api("/me/strategy", { method: "POST", body: choice }),
     onSuccess: () => { setError(null); onChanged(); },
     onError: (e) => setError(e instanceof ApiFailure ? e.message : "Не удалось выбрать"),
@@ -222,7 +224,9 @@ function StrategyStep({ sub, choices, onChanged }: { sub: Subscription; choices:
             <StrategyPicker extra={cabResults}
               value={{ strategy: sub.strategy, patternExit: sub.patternExit, patterns: sub.patterns }}
               choices={choices} disabled={sub.tradingEnabled} pending={choose.isPending}
-              onSave={(choice) => choose.mutate(choice)} />
+              onSave={(choice) => choose.mutate(choice)}
+              sizing={{ saved: patternSizes, general: { mode: sub.positionSettings.allocationMode, value: sub.positionSettings.allocationValue },
+                asset: unit, equity: null, leverage: 10 }} />
             {sub.tradingEnabled && <p className="text-xs text-muted-foreground">Стратегию можно сменить после остановки торговли.</p>}
           </StrategySection>
         ) : active === "btc" ? (
@@ -329,6 +333,8 @@ function SizeStep({ sub, choices, paused, onChanged }: { sub: Subscription; choi
             {save.isPending ? "Сохраняю…" : "Сохранить"}
           </button>
           <span className="text-xs text-muted-foreground">Сейчас: {saved.allocationMode === "percent" ? `${saved.allocationValue}% от баланса` : `${saved.allocationValue} ${unit}`}</span>
+          {sub.strategy === "patterns" && <span className="block text-xs text-muted-foreground">
+            Для {BOT_BRAND_NAMES.cab} со стратегией «По паттернам» размер задан у каждого паттерна в выборе стратегии.</span>}
         </div>
         {locked && <p className="text-xs text-muted-foreground">Менять можно после «Стоп» и закрытия открытых сделок.</p>}
         {message && <p className={`text-sm ${message.bad ? "text-destructive" : "text-success"}`}>{message.text}</p>}
@@ -438,7 +444,7 @@ export function SubscriberCabinetBody({ embedded = false, inApp = false }: { emb
   if (query.error || !query.data) {
     return <Wrap><Notice icon={<ShieldX className="h-10 w-10 text-destructive" />} title="Не удалось загрузить" text="Обновите страницу чуть позже." /></Wrap>;
   }
-  const { subscription: sub, strategyChoices, keysConfigured, positionChoices, telegramBot, sizeLimitPause } = query.data;
+  const { subscription: sub, strategyChoices, keysConfigured, positionChoices, telegramBot, sizeLimitPause, patternSizes } = query.data;
   if (sub.status === "pending") {
     return <Wrap><Notice icon={<Clock className="h-10 w-10 text-primary" />} title="Заявка отправлена"
       text="Владелец получит её и одобрит. Эта страница обновится сама, ничего нажимать не нужно." />
@@ -467,7 +473,7 @@ export function SubscriberCabinetBody({ embedded = false, inApp = false }: { emb
       <AccountStep sub={sub} onChanged={refresh} />
       <KeyStep sub={sub} keysConfigured={keysConfigured} onChanged={refresh} />
       <SourcesStep sub={sub} onChanged={refresh} />
-      <StrategyStep sub={sub} choices={strategyChoices} onChanged={refresh} />
+      <StrategyStep sub={sub} choices={strategyChoices} patternSizes={patternSizes ?? {}} onChanged={refresh} />
       <SizeStep key={`${sub.tradingAccount}:${JSON.stringify(sub.positionSettings)}`} sub={sub} choices={positionChoices} paused={sizeLimitPause ?? []} onChanged={refresh} />
       <TradingStep sub={sub} onChanged={refresh} />
       {/* Owner 2026-11-17: results live in «Мой результат» only (one account at a time, with its money) — not repeated here. */}
