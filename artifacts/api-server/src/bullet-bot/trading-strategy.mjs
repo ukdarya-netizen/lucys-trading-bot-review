@@ -60,8 +60,8 @@ export function resolveTradingStrategy({ strategy, patternExit = null, patterns 
   }
   if (!Object.hasOwn(EXIT_CHOICES, patternExit ?? "")) throw new TypeError("pattern_exit_required");
   const list = parsePatterns(patterns);
-  if (list.length < 1 || list.length > 3 || list.some((p) => !TRADE_PATTERNS.includes(p)))
-    throw new TypeError("patterns_must_be_1_to_3_of_4");
+  if (list.length < 1 || list.length > TRADE_PATTERNS.length || list.some((p) => !TRADE_PATTERNS.includes(p)))
+    throw new TypeError("patterns_must_be_1_to_4_of_4");
   return Object.freeze({ strategy, exitStrategy: EXIT_CHOICES[patternExit].exitStrategy,
     patternExit, patterns: list, allowedPatterns: new Set(list) });
 }

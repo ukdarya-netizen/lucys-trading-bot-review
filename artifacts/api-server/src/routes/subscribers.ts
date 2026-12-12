@@ -485,7 +485,7 @@ function strategyChoiceFrom(body: unknown): StrategyChoice | { error: string } {
 const STRATEGY_ERRORS: Record<string, string> = {
   unknown_strategy: "Такой стратегии нет",
   pattern_exit_required: "Выберите выход для стратегии «По паттернам»",
-  patterns_must_be_1_to_3_of_4: "Выберите от 1 до 3 паттернов",
+  patterns_must_be_1_to_4_of_4: "Выберите от 1 до 4 паттернов",
 };
 
 router.post("/me/strategy", async (req, res) => {
