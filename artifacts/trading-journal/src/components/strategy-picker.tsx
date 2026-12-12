@@ -28,12 +28,12 @@ export const STRATEGY_DESCRIPTIONS: Record<string, string> = {
   take5: `Вся позиция закрывается, когда цена прошла +5% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
   take8: `Вся позиция закрывается, когда цена прошла +8% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
   take10: `Вся позиция закрывается, когда цена прошла +10% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
-  patterns: "Торгуются только выбранные паттерны (1, 2 или 3 из 4), выход — на выбор.",
+  patterns: "Торгуются только выбранные паттерны (от 1 до 4, каждому — своя сумма), выход — на выбор.",
 };
 
 /**
  * Strategy picker shared by the subscriber cabinet and the owner's cabinet (results page: read-only).
- * Strategies 1-4 save on click; "По паттернам" saves after choosing 1-3
+ * Strategies 1-4 save on click; "По паттернам" saves after choosing 1-4
  * patterns and an exit. Bitcoin is set on the same page, in its own card.
  */
 export function StrategyPicker({ value, choices, disabled, pending, onSave, extra, readOnly, sizing, generalSize }: {
@@ -82,7 +82,7 @@ export function StrategyPicker({ value, choices, disabled, pending, onSave, extr
   const togglePattern = (id: string) =>
     setPatterns((list) => list.includes(id) ? list.filter((p) => p !== id)
       : list.length >= 3 ? list : [...list, id]);
-  const patternsValid = patterns.length >= 1 && patterns.length <= 3 && Boolean(exit) && sizesValid;
+  const patternsValid = patterns.length >= 1 && patterns.length <= choices.patterns.length && Boolean(exit) && sizesValid;
   const patternsChanged = value.strategy !== "patterns" || exit !== value.patternExit ||
     [...patterns].sort().join(",") !== [...value.patterns].sort().join(",") || sizesChanged;
   return (
@@ -100,12 +100,12 @@ export function StrategyPicker({ value, choices, disabled, pending, onSave, extr
       {draft === "patterns" && !readOnly && (
         <div className="border border-border p-4 space-y-3" data-testid="strategy-patterns">
           <div>
-            <p className="text-sm font-semibold">Паттерны (от 1 до 3)</p>
+            <p className="text-sm font-semibold">Паттерны (от 1 до 4)</p>
             <div className="mt-2 flex flex-wrap gap-2">
               {choices.patterns.map((p) => {
                 const on = patterns.includes(p.id);
                 return (
-                  <button key={p.id} type="button" disabled={lock || (!on && patterns.length >= 3)}
+                  <button key={p.id} type="button" disabled={lock}
                     onClick={() => togglePattern(p.id)}
                     className={`border px-3 py-2 text-xs font-semibold disabled:opacity-50 ${
                       on ? "border-primary bg-primary/10 text-primary" : "border-border"}`}>

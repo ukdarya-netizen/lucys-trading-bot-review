@@ -17,17 +17,20 @@ test("the five strategies resolve to an exit and a pattern filter", () => {
     patterns: ["stealth_breakout"] }).exitStrategy, "source");
 });
 
+test("all 4 patterns can be chosen", () => {
+  const r = resolveTradingStrategy({ strategy: "patterns", patternExit: "take5",
+    patterns: ["stealth_breakout", "neon_support_bounce", "impulse_buy", "liquidation_cascade"] });
+  assert.equal(r.allowedPatterns.size, 4);
+});
+
 test("invalid choices are refused", () => {
   assert.throws(() => resolveTradingStrategy({ strategy: "classic" }), /unknown_strategy/);
   assert.throws(() => resolveTradingStrategy({ strategy: "patterns", patterns: ["impulse_buy"] }),
     /pattern_exit_required/);
   assert.throws(() => resolveTradingStrategy({ strategy: "patterns", patternExit: "take5", patterns: [] }),
-    /patterns_must_be_1_to_3_of_4/);
+    /patterns_must_be_1_to_4_of_4/);
   assert.throws(() => resolveTradingStrategy({ strategy: "patterns", patternExit: "take5",
-    patterns: ["stealth_breakout", "neon_support_bounce", "impulse_buy", "liquidation_cascade"] }),
-  /patterns_must_be_1_to_3_of_4/);
-  assert.throws(() => resolveTradingStrategy({ strategy: "patterns", patternExit: "take5",
-    patterns: ["price_led_momentum"] }), /patterns_must_be_1_to_3_of_4/);
+    patterns: ["price_led_momentum"] }), /patterns_must_be_1_to_4_of_4/);
 });
 
 test("BTC always follows CAB whatever the take strategy", () => {

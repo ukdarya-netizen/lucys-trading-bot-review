@@ -106,7 +106,7 @@ const SUBSCRIBERS_UPGRADES = [
   "ALTER TABLE subscribers ADD COLUMN IF NOT EXISTS allocation_value numeric DEFAULT '1' NOT NULL",
   "ALTER TABLE subscribers ADD COLUMN IF NOT EXISTS leverage integer DEFAULT 10 NOT NULL",
   "ALTER TABLE subscribers ADD COLUMN IF NOT EXISTS margin_mode text DEFAULT 'ISOLATED' NOT NULL",
-  // Strategy "patterns": exit choice and 1-3 chosen patterns ("a,b").
+  // Strategy "patterns": exit choice and 1-4 chosen patterns ("a,b").
   "ALTER TABLE subscribers ADD COLUMN IF NOT EXISTS pattern_exit text",
   "ALTER TABLE subscribers ADD COLUMN IF NOT EXISTS patterns text",
   // REAL account (owner 2026-10-28).
