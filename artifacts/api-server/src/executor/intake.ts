@@ -10,6 +10,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CommandIn, Executor, SignalIn } from "./engine";
+import type { CabExit } from "./plan";
 import { SIGNAL_TTL_MS, type Side } from "./plan";
 import { inboxPut } from "./store";
 
@@ -166,7 +167,30 @@ export function parseSignal(b: any, source: Source, now: number): Parsed<SignalI
       maxHoldH: Number.isFinite(num(b.exitRules?.maxHoldHours)) && num(b.exitRules?.maxHoldHours) > 0 ? num(b.exitRules.maxHoldHours) : null,
       // Bitcoin MM: the leverage of its profile (1D ×10, 4h ×20), the default unless the user set their own.
       signalLeverage: Number.isInteger(num(b.leverage)) && num(b.leverage) >= 1 ? num(b.leverage) : null,
+      // CAB (owner 2026-12-12): its exit numbers — the REAL policy follows them, no stored copy of CAB's rules.
+      cabExit: source === "cab" ? parseCabExit(b.payload?.exitRules ?? b.exitRules) : null,
     },
+  };
+}
+
+/** CAB's exit numbers from its signal (payload.exitRules); unknown / unusable numbers become null. */
+export function parseCabExit(r: any): CabExit | null {
+  if (!r || typeof r !== "object") return null;
+  const pct = (x: unknown, max = 1000) => {
+    const v = Number(x);
+    return Number.isFinite(v) && v > 0 && v <= max ? v : null;
+  };
+  const days = pct(r.maxWatchDays, 30);
+  const frac = Number(r.coreFraction);
+  return {
+    be: pct(r.breakevenAtPct),
+    trailAct: pct(r.trailingActivationPct),
+    trailGap: pct(r.trailingGapPercentagePoints),
+    maxHoldH: days === null ? null : days * 24,
+    coreTakePrice: r.firstTargetAction === "close_core_fraction_at_price" ? pct(r.coreTakePrice, Number.MAX_VALUE) : null,
+    coreFraction: Number.isFinite(frac) && frac > 0 && frac < 1 ? frac : null,
+    runnerAct: pct(r.runnerTrailingActivationPct),
+    runnerGap: pct(r.runnerTrailingGapPercentagePoints),
   };
 }
 
