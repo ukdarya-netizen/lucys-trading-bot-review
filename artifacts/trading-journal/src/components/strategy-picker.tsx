@@ -81,7 +81,7 @@ export function StrategyPicker({ value, choices, disabled, pending, onSave, extr
   const lock = disabled || pending;
   const togglePattern = (id: string) =>
     setPatterns((list) => list.includes(id) ? list.filter((p) => p !== id)
-      : list.length >= 3 ? list : [...list, id]);
+      : [...list, id]);
   const patternsValid = patterns.length >= 1 && patterns.length <= choices.patterns.length && Boolean(exit) && sizesValid;
   const patternsChanged = value.strategy !== "patterns" || exit !== value.patternExit ||
     [...patterns].sort().join(",") !== [...value.patterns].sort().join(",") || sizesChanged;
