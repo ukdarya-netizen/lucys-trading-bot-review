@@ -113,7 +113,7 @@ test("BTC follows CAB's own ladder, rejects only incoherent thresholds, supports
     patternId: "balanced_grind",
     symbol: "BTCUSDT",
     rules: { ...cabBtcRules, trailingGapPercentagePoints: 3 },
-  }), /Unsupported BTC VST exit ladder/);
+  }), /trailing_gap_above_activation/);
 
   const impulse = makePolicy({
     patternId: "impulse_buy",
@@ -124,6 +124,16 @@ test("BTC follows CAB's own ladder, rejects only incoherent thresholds, supports
   assert.equal(impulse.runnerQty, 2);
   assert.equal(impulse.stopPrice, 90);
   assert.equal(impulse.runnerStopPrice, 100);
+});
+
+test("a CAB signal with CAB's current IB split (50/50, runner +20/20, core take +10%) is accepted; the bot's own VST split stays 80/20", () => {
+  const rules = exitRules({ impulse: true });
+  rules.firstTargetAction = "close_core_fraction";
+  Object.assign(rules.runner, { coreFraction: 0.5, runnerFraction: 0.5, coreExit: "take_profit_at_first_target",
+    coreTakeProfitPct: 10, trailingActivationPct: 20, trailingGapPercentagePoints: 20 });
+  const policy = makePolicy({ patternId: "impulse_buy", rules });
+  assert.equal(policy.coreQty, 8);
+  assert.equal(policy.runnerQty, 2);
 });
 
 test("confirmed impulse fill allocates 80/20 with runner breakeven immediately", () => {
@@ -233,7 +243,7 @@ test("rejects malformed pattern/version, invalid stop, stale signal, and unsuppo
   assert.throws(() => makePolicy({
     patternId: "impulse_buy",
     rules: invalidRunnerRules,
-  }), /Unsupported VST impulse runner allocation/);
+  }), /runner_fractions/);
 });
 
 test("invalid and out-of-order marks are rejected without mutating the input", () => {

@@ -21,8 +21,10 @@ import { createHash } from "node:crypto";
 import { pool } from "@workspace/db";
 import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position } from "./bingx";
 import { LEVERAGE, marginFor, type Account } from "./accounts";
+import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
+import { getPatternSizes, sizeScope } from "./pattern-sizes";
 import {
-  SIGNAL_TTL_MS, closeSide, entryLimitPrice, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
+  ENTRY_ATTEMPTS, SIGNAL_TTL_MS, cabRealExitPolicy, tradeMgmt, closeSide, entryLimitPrice, entryPriceLimit, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
 } from "./plan";
 import {
@@ -72,9 +74,10 @@ export const REASON_TEXT: Record<string, string> = {
   pattern_not_in_strategy: "паттерн не в стратегии",
   stop_beyond_price: "цена уже за стопом",
   no_funds: "не хватает свободной маржи",
+  size_limit: "превышен лимит суммы позиции (CAB до 5 000, Нигилист до 10 000)",
   below_min_quantity: "размер меньше минимального лота",
   below_min_notional: "сумма меньше минимальной на бирже",
-  not_filled: "цена ушла больше чем на 0,5% — ордер не исполнился",
+  not_filled: "цена ушла дальше допуска входа — 3 попытки по свежей цене не исполнились",
   entry_rejected: "биржа отклонила ордер",
   entry_not_found: "ордер не дошёл до BingX: ни ордера, ни позиции на бирже",
   source_cancelled: "сигнал отменён источником",
@@ -94,6 +97,8 @@ export function createExecutor(deps: {
   entryAllowed: (account: Account, releasedAt: number, source: string) => Promise<boolean>;
   bingx: (a: Account) => BingX;
   send: Sender;
+  /** Owner 2026-12-06: a message to the account holder himself (a subscriber's own Telegram); the owner reads `send`. */
+  notifyAccount?: (account: Account, text: string) => Promise<void>;
   sourceSyncStatus?: (source: string) => SourceSyncStatus | null | undefined;
   now?: () => number;
   log?: (msg: string, extra?: unknown) => void;
@@ -227,6 +232,26 @@ export function createExecutor(deps: {
     await say(`${head(rt, t)}\nПозиция не открыта.\nПричина: ${REASON_TEXT[reason] ?? reason}${detail ? ` (${detail})` : ""}`);
   }
 
+  /**
+   * Owner 2026-12-06: a trade over the bot's position limit is not opened. The owner and the subscriber himself
+   * are told once in 12 hours per bot (every skipped signal stays in the journal) that trading of that bot is
+   * paused until the size (amount or % of the deposit) is changed in the settings.
+   */
+  async function limitPause(rt: Runtime, t: Trade, b: LimitBreach, margin: number, leverage: number): Promise<void> {
+    const asset = rt.acct.env === "vst" ? "VST" : "USDT";
+    const told = await pool.query(
+      `SELECT 1 FROM ex_events WHERE account_id = $1 AND kind = 'size_limit' AND detail->>'source' = $2
+         AND created_at > now() - interval '12 hours' LIMIT 1`, [rt.acct.id, b.source],
+    ).catch(() => ({ rowCount: 0 }));
+    await skip(rt, t, "size_limit", false, `позиция ≈ ${Math.round(b.position)} ${asset}, лимит ${b.limit} ${asset}`);
+    await event(rt.acct.id, t, "size_limit", { source: b.source, position: b.position, limit: b.limit, margin, leverage, asset });
+    if (told.rowCount) return;
+    await say(`${head(rt, t)}\n${limitPauseText(b, asset, margin, leverage, OWNER_NAME)}`);
+    if (rt.acct.subscriberId !== null && deps.notifyAccount) {
+      await deps.notifyAccount(rt.acct, limitPauseText(b, asset, margin, leverage, PUBLIC_NAME)).catch(() => undefined);
+    }
+  }
+
   const clientId = (rt: Runtime, sourceSignalId: string) =>
     `ex${createHash("sha1").update(`${rt.acct.id}|${sourceSignalId}`).digest("hex").slice(0, 24)}`;
 
@@ -255,7 +280,10 @@ export function createExecutor(deps: {
     if (a.subscriberId !== null && (!a.sources.has(sig.source) || !src.subscribers)) return;
     const nh = sig.source === "nihilist" ? src : null;
     const nhSettings = nh ? await getNihilistSettings(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`, nh.strategy) : null;
-    const mgmt = nhSettings ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy) : null;
+    const cabRealPolicy = sig.source === "cab" && a.env === "real" ? cabRealExitPolicy(sig.pattern) : null;
+    const mgmt = nhSettings
+      ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy)
+      : cabRealPolicy?.mgmt ?? null;
     // Bitcoin MM (owner 2026-11-14): its own settings — template per pattern family, size, leverage, margin reserve.
     // Led by its commands (half at target 1 + stop to entry, the rest at target 2, holding time): no take of the bot.
     const mm = sig.source === "btc" ? await getBtcMm(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`) : null;
@@ -266,7 +294,8 @@ export function createExecutor(deps: {
       // the account's take is not applied to it (owner 2026-11-03).
       // Nihilist: the take of its strategy (none when Nihilist leads); CAB: the account's take.
       pattern: sig.pattern, env: a.env, take_pct: mm ? null : mgmt ? (mgmt.id === "source" ? null : mgmt.take) : takeFor(a.strategy, sig.symbol), signal_at: new Date(sig.signalAt),
-      received_at: new Date(sig.receivedAt), stop_price: sig.stop, mgmt: mgmt?.id ?? null, max_hold_h: sig.maxHoldH ?? null,
+      received_at: new Date(sig.receivedAt), stop_price: sig.stop, mgmt: mgmt?.id ?? null,
+      max_hold_h: cabRealPolicy?.maxHoldH ?? sig.maxHoldH ?? null,
     });
     if (!t) return; // already handled
     try {
@@ -301,9 +330,18 @@ export function createExecutor(deps: {
         return skip(rt, t, "symbol_scale_mismatch", true, `${sigIn.symbol} → ${sig.symbol}: цена ${fmt(price)}, стоп после пересчёта ${fmt(sig.stop)}`);
       }
       // The owner's account takes Nihilist's own size; a subscriber keeps the size of their cabinet.
+      // Owner 2026-12-11: CAB «По паттернам» — the pattern's own size when one is set, else the general size.
+      const patternSize = !plan && sig.source === "cab" && a.strategy.name === "patterns" && sig.pattern
+        ? (await getPatternSizes(sizeScope(a.subscriberId)).catch(() => ({} as Record<string, never>)))[sig.pattern] ?? null
+        : null;
       const margin = plan
         ? marginFor({ ...a, allocation: plan.alloc }, bal.equity)
+        : patternSize ? marginFor({ ...a, allocation: patternSize }, bal.equity)
         : a.subscriberId === null ? marginFor({ ...a, allocation: { mode: src.allocationMode, value: src.allocationValue } }, bal.equity) : marginFor(a, bal.equity);
+      // Owner 2026-12-06: the bot's limit on the position (CAB 5 000, Nihilist 10 000; BTC has its own size). Over it the
+      // trade is not opened and the account holder is told to change the size; checked again at every signal.
+      const breach = plan ? null : positionOverLimit(sig.source, margin, leverage);
+      if (breach) return limitPause(rt, t, breach, margin, leverage);
       if (!(margin > 0) || margin > bal.available) return skip(rt, t, "no_funds", true, `нужно ${margin.toFixed(2)}, свободно ${fmt(bal.available)}`);
       // The exchange's cap on position value at this leverage (101209): the size is cut to it, never rejected.
       const cap = await rt.ex.maxPositionValue(sig.symbol, posSide(sig.side), "entry").catch(() => null);
@@ -323,39 +361,59 @@ export function createExecutor(deps: {
         }
       }
 
-      const cid = clientId(rt, sig.sourceSignalId);
-      const params = {
-        symbol: exSymbol(sig.symbol), side: openSide(sig.side), positionSide: posSide(sig.side), type: "LIMIT", timeInForce: "IOC",
-        price: entryLimitPrice(sig.side, q, c), quantity: size.qty, clientOrderId: cid,
-        stopLoss: JSON.stringify({ type: "STOP_MARKET", stopPrice: Number(stopAt(sig.side, sig.stop, c)), workingType: TRIGGER_PRICE }),
-      };
+      const baseCid = clientId(rt, sig.sourceSignalId);
+      // Owner 2026-12-11: up to ENTRY_ATTEMPTS IOC orders, each at the fresh price +0.5 %, never above the entry
+      // limit (a tenth of the way to the stop, 0.5–1.5 % from the price at the signal). Each attempt has its own id.
+      const priceLimit = entryPriceLimit(sig.side, price, sig.stop);
       let order: Order | null = null;
       // Recheck after exchange preparation; a pause also stops work queued before the click.
       if (!await deps.entryAllowed(a, sig.releasedAt, sig.source).catch(() => false)) {
         return skip(rt, t, "account_paused", false);
       }
-      await updateTrade(t.id, { client_order_id: cid, entry_sent_at: new Date(now()) });
-      try {
-        order = await rt.ex.placeOrder(params, "entry");
-      } catch (e) {
-        if (!(e instanceof BingXError) || !e.ambiguous) return fail(rt, t, "entry_rejected", e instanceof Error ? e.message : "");
-        // The order may be on the exchange: look for it by its id, never send a second one.
-        for (let i = 0; i < 4 && !order; i++) {
-          await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
-          order = await rt.ex.queryOrder(sig.symbol, { clientOrderId: cid }, "entry").catch(() => null);
+      let quote = q;
+      let lastAsk = price;
+      for (let attempt = 1; attempt <= ENTRY_ATTEMPTS; attempt++) {
+        if (attempt > 1) {
+          await new Promise((r) => setTimeout(r, 300));
+          quote = await rt.ex.ticker(sig.symbol, "entry");
+          lastAsk = sig.side === "long" ? quote.ask : quote.bid;
+          const beyond = sig.side === "long" ? lastAsk > priceLimit.limit : lastAsk < priceLimit.limit;
+          if (beyond || !stopValid(sig.side, sig.stop, lastAsk)) break; // ran away (or through the stop): no chase
         }
-        if (!order) {
-          await updateTrade(t.id, { status: "unknown", reason: "entry_ambiguous" });
-          await event(a.id, t, "entry_ambiguous", { message: e.message });
-          return; // the reconciler adopts the position if it exists, else fails the trade
+        const cid = attempt === 1 ? baseCid : `${baseCid}r${attempt}`;
+        const params = {
+          symbol: exSymbol(sig.symbol), side: openSide(sig.side), positionSide: posSide(sig.side), type: "LIMIT", timeInForce: "IOC",
+          price: entryLimitPrice(sig.side, quote, c, priceLimit.limit), quantity: size.qty, clientOrderId: cid,
+          stopLoss: JSON.stringify({ type: "STOP_MARKET", stopPrice: Number(stopAt(sig.side, sig.stop, c)), workingType: TRIGGER_PRICE }),
+        };
+        await updateTrade(t.id, { client_order_id: cid, entry_sent_at: new Date(now()) });
+        order = null;
+        try {
+          order = await rt.ex.placeOrder(params, "entry");
+        } catch (e) {
+          if (!(e instanceof BingXError) || !e.ambiguous) return fail(rt, t, "entry_rejected", e instanceof Error ? e.message : "");
+          // The order may be on the exchange: look for it by its id, never send a second one.
+          for (let i = 0; i < 4 && !order; i++) {
+            await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+            order = await rt.ex.queryOrder(sig.symbol, { clientOrderId: cid }, "entry").catch(() => null);
+          }
+          if (!order) {
+            await updateTrade(t.id, { status: "unknown", reason: "entry_ambiguous" });
+            await event(a.id, t, "entry_ambiguous", { message: e.message });
+            return; // the reconciler adopts the position if it exists, else fails the trade
+          }
         }
+        const sent: Order = order!;
+        if (!(sent.executedQty > 0) || !["FILLED", "PARTIALLY_FILLED"].includes(sent.status)) {
+          const again: Order | null = sent.orderId ? await rt.ex.queryOrder(sig.symbol, { orderId: sent.orderId }, "entry").catch(() => null) : null;
+          if (again) order = again;
+        }
+        if (order!.executedQty > 0) break;
+        await event(a.id, t, "entry_not_filled", { attempt, limit: params.price, ask: lastAsk });
       }
-      if (!(order.executedQty > 0) || !["FILLED", "PARTIALLY_FILLED"].includes(order.status)) {
-        const again = order.orderId ? await rt.ex.queryOrder(sig.symbol, { orderId: order.orderId }, "entry").catch(() => null) : null;
-        if (again) order = again;
-      }
+      if (!order) return fail(rt, t, "not_filled", `допуск ${(priceLimit.pct * 100).toFixed(1)}% от ${fmt(price)}, цена ${fmt(lastAsk)}`);
       await updateTrade(t.id, { entry_order_id: order.orderId || null });
-      if (!(order.executedQty > 0)) return fail(rt, t, "not_filled");
+      if (!(order.executedQty > 0)) return fail(rt, t, "not_filled", `допуск ${(priceLimit.pct * 100).toFixed(1)}% от ${fmt(price)}, цена ${fmt(lastAsk)}`);
       await event(a.id, t, "entry_filled", { orderId: order.orderId, qty: order.executedQty, avg: order.avgPrice });
       await protect(rt, (await tradeById(t.id))!, true);
     } catch (e) {
@@ -417,9 +475,10 @@ export function createExecutor(deps: {
         capNote,
         mapNote,
         cur.take_price ? `Тейк ${fmt(cur.take_price)} (+${cur.take_pct}%)`
-          : takeError ? `Тейк +${cur.take_pct}% не выставлен: ${takeError}. Бот повторит через 20 с` : "Тейка нет: выход по стопу и командам источника",
+          : takeError ? `Тейк +${cur.take_pct}% не выставлен: ${takeError}. Бот повторит через 20 с`
+          : cur.mgmt && cur.mgmt !== "source" ? "" : "Тейка нет: выход по стопу и командам источника",
         cur.source === "btc" ? "Ведёт Bitcoin MM: 50% на цели 1 и стоп в безубыток, остаток на цели 2, время удержания"
-          : cur.mgmt && cur.mgmt !== "source" ? `Ведёт торговый бот: ${nihilistStrategy(cur.mgmt).label}` : cur.mgmt === "source" ? "Ведёт Нигилист: его стопы и закрытия" : "",
+          : cur.mgmt && cur.mgmt !== "source" ? `Ведёт торговый бот: ${tradeMgmt(cur)?.label ?? cur.mgmt}` : cur.mgmt === "source" ? "Ведёт Нигилист: его стопы и закрытия" : "",
         late !== null ? `Ордер отправлен через ${late.toFixed(1)} с после получения сигнала` : "",
       ].filter(Boolean).join("\n"));
     }
@@ -928,8 +987,12 @@ export function createExecutor(deps: {
       if (!fresh || fresh.status !== "open" || fresh.stop_price === null) return;
       t = fresh;
     }
-    const m = nihilistStrategy(t.mgmt);
+    const m = tradeMgmt(t);
     if (t.max_hold_h && t.opened_at && now() - t.opened_at.getTime() >= t.max_hold_h * 3_600_000) { await closeMarket(rt, t, "timeout"); return; }
+    if (!m) {
+      log("executor: CAB REAL exit policy no longer matches its pattern", { tradeId: t.id, pattern: t.pattern });
+      return;
+    }
     const q = await rt.ex.ticker(t.symbol, "normal");
     if (!(q.last > 0)) return;
     const peak = Math.max(t.peak_pct ?? 0, movePct(t.side, t.entry_price!, q.last));

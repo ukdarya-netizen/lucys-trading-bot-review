@@ -4,6 +4,11 @@ import { pool } from "@workspace/db";
 import { SetSubscriberSourcesBody, SetSubscriberSourcesParams, SetSubscriberSourcesResponse } from "@workspace/api-zod";
 import { announceRequest, botUsername, decide, isOwnerRow, send as sendTelegram, TEXT as SUB_TEXT, type Decision, type Term } from "../lib/subscriber-bot";
 import { getSourceSettings } from "../executor/store";
+import { telegramSender } from "../executor/telegram";
+import { LEVERAGE } from "../executor/accounts";
+import { limitRefusal, positionOverLimit } from "../executor/size-limits";
+import { describePatternSizes, getPatternSizes, parsePatternSizes, patternLabel, patternSizeOverLimit, savePatternSizes, sizeScope } from "../executor/pattern-sizes";
+import { ownerBotEquity } from "../executor/index";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
@@ -201,6 +206,57 @@ async function realAccountBalance(key: string, secret: string): Promise<string |
   return row?.balance ?? row?.equity ?? null;
 }
 
+/** Equity of the subscriber's current account (VST or REAL) with his own key; null when it cannot be read. */
+async function subscriberEquity(row: Row): Promise<number | null> {
+  if (!row.api_key_encrypted || !row.api_secret_encrypted) return null;
+  const key = decryptSecret(row.api_key_encrypted as string);
+  const secret = decryptSecret(row.api_secret_encrypted as string);
+  if (subscriberAccount(row) === "real") {
+    const v = Number(await realAccountBalance(key, secret));
+    return Number.isFinite(v) ? v : null;
+  }
+  const api = createBingXLiveApi({ environment: "vst", credentials: () => ({ key, secret }), writePermission: () => false });
+  const b = (await api.getBalance() as { balance?: { balance?: string; equity?: string } } | null)?.balance;
+  const v = Number(b?.equity ?? b?.balance);
+  return Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Owner 2026-12-06: the position limit of every chosen bot (CAB 5 000, Nihilist 10 000; margin × 10x). An amount is
+ * checked as is, a percentage with the balance BingX gives now (unreadable — the entry checks it at every signal).
+ * Returns the warning, or null when the size is within the limits.
+ */
+async function sizeLimitRefusal(row: Row, mode: string, value: number, sources: string[]): Promise<string | null> {
+  const asset = subscriberAccount(row) === "real" ? "USDT" : "VST";
+  let margin: number | null = mode === "amount" ? value : null;
+  if (margin === null) {
+    const equity = await subscriberEquity(row).catch(() => null);
+    if (equity !== null) margin = (equity * value) / 100;
+  }
+  if (margin === null) return null;
+  for (const source of sources) {
+    const breach = positionOverLimit(source, margin, LEVERAGE);
+    if (breach) return limitRefusal(breach, asset);
+  }
+  return null;
+}
+
+/**
+ * Owner 2026-12-06: bots whose trading stands paused for this subscriber because the size went over the position
+ * limit — the last such skip in 24 hours that came after the last change of his settings.
+ */
+async function sizeLimitPause(row: Row): Promise<Array<{ source: string; position: number; limit: number; asset: string; at: string }>> {
+  const r = await pool.query(
+    `SELECT DISTINCT ON (detail->>'source') detail->>'source' AS source, (detail->>'position')::float AS position,
+            (detail->>'limit')::float AS lim, detail->>'asset' AS asset, created_at
+       FROM ex_events
+      WHERE kind = 'size_limit' AND account_id LIKE $1 AND created_at > now() - interval '24 hours' AND created_at > $2
+      ORDER BY detail->>'source', created_at DESC`,
+    [`sub-${row.id}-%`, row.updated_at ?? new Date(0)],
+  );
+  return r.rows.map((x: any) => ({ source: x.source, position: Number(x.position), limit: Number(x.lim), asset: x.asset, at: new Date(x.created_at).toISOString() }));
+}
+
 /** Open positions on BOTH accounts (a switched-away account may still be closing trades). */
 async function openPositionsAnywhere(id: number): Promise<number> {
   const [vst, real] = await Promise.all([performance(id, "vst"), performance(id, "real")]);
@@ -245,6 +301,8 @@ router.get("/me/subscription", async (req, res) => {
     keysConfigured: subscriberKeysConfigured(),
     telegramBot: await botUsername().catch(() => null),
     positionChoices: { leverage: SUBSCRIBER_LEVERAGE_CHOICES, allocation: ALLOCATION_LIMITS },
+    sizeLimitPause: await sizeLimitPause(row).catch(() => []),
+    patternSizes: await getPatternSizes(sizeScope(row.id as number)).catch(() => ({})),
   });
 });
 
@@ -427,7 +485,7 @@ function strategyChoiceFrom(body: unknown): StrategyChoice | { error: string } {
 const STRATEGY_ERRORS: Record<string, string> = {
   unknown_strategy: "Такой стратегии нет",
   pattern_exit_required: "Выберите выход для стратегии «По паттернам»",
-  patterns_must_be_1_to_3_of_4: "Выберите от 1 до 3 паттернов",
+  patterns_must_be_1_to_4_of_4: "Выберите от 1 до 4 паттернов",
 };
 
 router.post("/me/strategy", async (req, res) => {
@@ -436,6 +494,18 @@ router.post("/me/strategy", async (req, res) => {
   const choice = strategyChoiceFrom(req.body);
   if ("error" in choice) return refuse(res, 422, choice.error, STRATEGY_ERRORS[choice.error] ?? "Неверная стратегия");
   if (row.trading_enabled) return refuse(res, 409, "trading_running", "Сначала остановите торговлю");
+  // Owner 2026-12-11: «По паттернам» — a size per pattern (only the chosen ones), within the CAB position limit.
+  const ps = parsePatternSizes((req.body as any)?.patternSizes, choice.patterns ?? []);
+  if (!ps.ok) return refuse(res, 422, "pattern_sizes", ps.message);
+  if (Object.keys(ps.sizes).length) {
+    const needsEquity = Object.values(ps.sizes).some((a) => a?.mode === "percent");
+    const equity = needsEquity ? await subscriberEquity(row).catch(() => null) : null;
+    const over = patternSizeOverLimit(ps.sizes, equity, LEVERAGE);
+    if (over) {
+      const asset = subscriberAccount(row) === "real" ? "USDT" : "VST";
+      return refuse(res, 422, "size_limit", `${patternLabel(over.pattern)}: ${limitRefusal({ source: "cab", position: over.position, limit: over.limit }, asset)}`);
+    }
+  }
   await pool.query(
     `UPDATE subscribers SET strategy = $2, pattern_exit = $3, patterns = $4,
        version = version + 1, updated_at = now() WHERE id = $1`,
@@ -443,9 +513,11 @@ router.post("/me/strategy", async (req, res) => {
   {
     const resolved = subscriberTradingStrategy({ strategy: choice.strategy, pattern_exit: choice.patternExit,
       patterns: choice.patterns?.join(",") ?? null });
-    notifyOwner(row, [`Стратегия изменена: ${resolved ? describeTradingStrategy(resolved) : choice.strategy}.`]);
+    await savePatternSizes(sizeScope(row.id as number), choice.strategy === "patterns" ? ps.sizes : {});
+    const sizesText = choice.strategy === "patterns" ? describePatternSizes(ps.sizes) : "";
+    notifyOwner(row, [`Стратегия изменена: ${resolved ? describeTradingStrategy(resolved) : choice.strategy}.${sizesText ? ` Размеры: ${sizesText}.` : ""}`]);
   }
-  res.json(choice);
+  res.json({ ...choice, patternSizes: choice.strategy === "patterns" ? ps.sizes : {} });
 });
 
 // Telegram of the subscriber (owner 2026-11-03, as CAB): Chat ID from /start in the trading bot's Telegram.
@@ -502,6 +574,8 @@ router.post("/me/sources", async (req, res) => {
     return refuse(res, 403, "source_closed", "Этот бот пока закрыт для подписчиков");
   }
   const value = ["cab", "nihilist", "btc"].filter((s) => list.includes(s)).join(",");
+  const overLimit = await sizeLimitRefusal(row, String(row.allocation_mode ?? "percent"), Number(row.allocation_value ?? 1), value.split(","));
+  if (overLimit) return refuse(res, 422, "size_limit", overLimit);
   await pool.query("UPDATE subscribers SET trade_sources = $2, version = version + 1, updated_at = now() WHERE id = $1", [row.id, value]);
   notifyOwner(row, [`Сигналы для торговли: ${value.split(",").map((s) => (s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист")).join(" + ")}.`]);
   res.json({ chosen: value.split(",") });
@@ -546,6 +620,9 @@ router.post("/me/position-settings", async (req, res) => {
   } catch {
     return refuse(res, 422, "position_settings", "Проверьте значения: процент от 0.1 до 100, сумма от 1");
   }
+  const overLimit = await sizeLimitRefusal(row, profile.allocation.mode, profile.allocation.value,
+    String(row.trade_sources ?? "cab").split(",").filter(Boolean));
+  if (overLimit) return refuse(res, 422, "size_limit", overLimit);
   await pool.query(
     `UPDATE subscribers SET allocation_mode = $2, allocation_value = $3, leverage = $4, margin_mode = $5,
        version = version + 1, updated_at = now() WHERE id = $1`,
@@ -645,6 +722,7 @@ router.get("/journal/trading-strategy", requireJournalSession, requireJournalOwn
     strategy: current.strategy, patternExit: current.patternExit ?? null,
     patterns: current.patterns ?? [], strategyText: describeTradingStrategy(current),
     updatedAt: current.updatedAt, choices: strategyChoices(),
+    patternSizes: await getPatternSizes("owner").catch(() => ({})),
   });
 });
 
@@ -665,9 +743,23 @@ router.get("/journal/strategy-paper", requireJournalSession, requireJournalOwner
 router.post("/journal/trading-strategy", requireJournalSession, requireJournalOwner, async (req, res) => {
   const choice = strategyChoiceFrom(req.body);
   if ("error" in choice) return refuse(res, 422, choice.error, STRATEGY_ERRORS[choice.error] ?? "Неверная стратегия");
+  // Owner 2026-12-11: «По паттернам» — a size per pattern (only the chosen ones), within the CAB position limit.
+  const ps = parsePatternSizes((req.body as any)?.patternSizes, choice.patterns ?? []);
+  if (!ps.ok) return refuse(res, 422, "pattern_sizes", ps.message);
+  if (Object.keys(ps.sizes).length) {
+    const { equity, asset } = await ownerBotEquity("cab");
+    const over = patternSizeOverLimit(ps.sizes, equity, LEVERAGE);
+    if (over) return refuse(res, 422, "size_limit", `${patternLabel(over.pattern)}: ${limitRefusal({ source: "cab", position: over.position, limit: over.limit }, asset)}`);
+  }
   const saved = await saveOwnerStrategy(pool, choice);
+  const sizes = choice.strategy === "patterns" ? ps.sizes : {};
+  await savePatternSizes("owner", sizes);
+  const sizesText = describePatternSizes(sizes);
+  // Owner 2026-12-08: the CAB strategy of her own cabinet is confirmed in her Telegram like every other cabinet change.
+  await telegramSender(`Кабинет владельца · Crypto Alts Bullet\nСтратегия: ${describeTradingStrategy(saved)}${sizesText ? `\nРазмеры: ${sizesText}` : ""}`)
+    .catch(() => req.log.warn("owner cabinet notice failed"));
   res.json({ strategy: saved.strategy, patternExit: saved.patternExit ?? null,
-    patterns: saved.patterns ?? [], strategyText: describeTradingStrategy(saved) });
+    patterns: saved.patterns ?? [], strategyText: describeTradingStrategy(saved), patternSizes: sizes });
 });
 
 // Owner: allow / forbid the REAL account for a person. Forbidding stops new

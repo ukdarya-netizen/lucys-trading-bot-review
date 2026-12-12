@@ -27,10 +27,27 @@ export function entryQuantity(sz: Sizing, price: number, c: Contract): { qty: st
   return { qty, notional: q * price };
 }
 
-export function entryLimitPrice(side: Side, quote: { ask: number; bid: number }, c: Contract): string {
-  return side === "long"
-    ? decimalAt(quote.ask * (1 + ENTRY_SLIPPAGE), c.pricePrecision, "ceil")
-    : decimalAt(quote.bid * (1 - ENTRY_SLIPPAGE), c.pricePrecision, "floor");
+export function entryLimitPrice(side: Side, quote: { ask: number; bid: number }, c: Contract, ceiling?: number): string {
+  if (side === "long") {
+    const p = quote.ask * (1 + ENTRY_SLIPPAGE);
+    return decimalAt(ceiling !== undefined ? Math.min(p, ceiling) : p, c.pricePrecision, ceiling !== undefined && p > ceiling ? "floor" : "ceil");
+  }
+  const p = quote.bid * (1 - ENTRY_SLIPPAGE);
+  return decimalAt(ceiling !== undefined ? Math.max(p, ceiling) : p, c.pricePrecision, ceiling !== undefined && p < ceiling ? "ceil" : "floor");
+}
+
+/**
+ * Owner 2026-12-11 (CAB BSB not opened: «цена ушла больше чем на 0,5%»): how far from the price at the signal the
+ * entry may still fill — a tenth of the way to the stop, never less than 0.5 % and never more than 1.5 %
+ * (stop −10 % → 1 %, −6 % → 0.6 %, −15 % → 1.5 %). The bot tries up to ENTRY_ATTEMPTS times with a fresh price
+ * inside that limit instead of giving up after one missed IOC; above it the price has run away and the trade is
+ * not opened — it would be bought at the top of the move with the stop where the source has it.
+ */
+export const ENTRY_ATTEMPTS = 3;
+export function entryPriceLimit(side: Side, price: number, stop: number): { limit: number; pct: number } {
+  const stopPct = Math.abs(price - stop) / price;
+  const pct = Math.min(0.015, Math.max(ENTRY_SLIPPAGE, stopPct / 10));
+  return { limit: side === "long" ? price * (1 + pct) : price * (1 - pct), pct };
 }
 
 /**
@@ -133,8 +150,39 @@ export type Mgmt = {
   id: string; label: string; be: number | null; take: number | null;
   partial: { at: number; share: number } | null; trail: { act: number; gap: number } | null;
 };
+export type CabRealExitPolicy = { mgmt: Mgmt; maxHoldH: number };
 const mg = (id: string, label: string, p: Partial<Omit<Mgmt, "id" | "label">>): Mgmt =>
   ({ id, label, be: p.be ?? null, take: p.take ?? null, partial: p.partial ?? null, trail: p.trail ?? null });
+export const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
+/** New REAL CAB positions only; persisted through the existing mgmt/max_hold_h fields. */
+export function cabRealExitPolicy(pattern: string | null): CabRealExitPolicy | null {
+  if (pattern === "impulse_buy") {
+    return {
+      mgmt: mg(CAB_REAL_MGMT_ID, "20% на +10%, остаток в безубыток, трейлинг с +20% на 20 п.п., 5 дней", {
+        be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 20 },
+      }),
+      maxHoldH: 120,
+    };
+  }
+  if (pattern === "stealth_breakout" || pattern === "neon_support_bounce") {
+    return {
+      mgmt: mg(CAB_REAL_MGMT_ID, "20% на +10%, безубыток +10%, трейлинг с +20% на 10 п.п., 4 дня", {
+        be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 10 },
+      }),
+      maxHoldH: 96,
+    };
+  }
+  return null;
+}
+/**
+ * Owner 2026-12-09: the management of a trade by its stored mgmt id — the CAB REAL partial-fixation policy of its
+ * pattern, else the Nihilist way. Every label / step must go through this (nihilistStrategy alone would call a
+ * CAB REAL trade «Полностью как торгует Нигилист»).
+ */
+export function tradeMgmt(t: { mgmt: string | null; source: string; pattern: string | null }): Mgmt | null {
+  if (t.mgmt === CAB_REAL_MGMT_ID) return t.source === "cab" ? cabRealExitPolicy(t.pattern)?.mgmt ?? null : null;
+  return nihilistStrategy(t.mgmt);
+}
 /** The four ways the owner chose (2026-11-03). Ids match the Nihilist report. */
 export function nihilistStrategies(): Mgmt[] {
   return [

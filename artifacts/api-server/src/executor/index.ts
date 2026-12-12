@@ -7,7 +7,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pool } from "@workspace/db";
 import { createBingX, exSymbol } from "./bingx";
-import { loadAccounts } from "./accounts";
+import { LEVERAGE, loadAccounts } from "./accounts";
+import { OWNER_NAME, POSITION_LIMITS, limitRefusal, positionOverLimit } from "./size-limits";
 import { createPaperFetch } from "./paper";
 import { accountEntryAllowed } from "./trading-controls";
 
@@ -18,7 +19,7 @@ import { closeReasonText, isCancelReason } from "./texts";
 import { createIntakeHandler, getIntakeHealthSnapshot } from "./intake";
 import { ensureExecutorTables, getSourceSettings, saveSourceSettings, type SourceSettings } from "./store";
 import { BTC_MAX_LEVERAGE, FAMILIES, getBtcMm } from "./btcmm";
-import { nihilistStrategies, nihilistStrategy } from "./plan";
+import { nihilistStrategies, tradeMgmt } from "./plan";
 import { getNihilistSettings } from "./nihilist-settings";
 import { missingSourceSignals, sourceActionKind, type SourceSyncStatus } from "./source-state";
 import { pumpTelegram, telegramOutboxStatus, telegramSender } from "./telegram";
@@ -174,6 +175,15 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
       ? createBingX({ env: "vst", key: a.key, secret: a.secret, host: "https://paper.local", fetchImpl: (paperFetch ??= createPaperFetch()) })
       : createBingX({ env: a.env, key: a.key, secret: a.secret })),
     send: telegramSender,
+    // Owner 2026-12-06: a subscriber's own Telegram (the subscriber bot), e.g. the position-limit warning.
+    notifyAccount: async (a, text) => {
+      if (a.subscriberId === null) return;
+      const r = await pool.query("SELECT telegram_chat_id FROM subscribers WHERE id = $1", [a.subscriberId]);
+      const chat = r.rows[0]?.telegram_chat_id ?? null;
+      if (!chat) return;
+      const { send } = await import("../lib/subscriber-bot");
+      await send(chat, text);
+    },
     sourceSyncStatus: (source) => syncState[source],
     log,
   });
@@ -232,7 +242,7 @@ function tradeView(t: any) {
     id: t.id, accountId: t.account_id, source: t.source, sourceName: SOURCE_NAME[t.source] ?? t.source, sourceSignalId: t.source_signal_id,
     symbol: t.symbol, side: t.side, pattern: t.pattern, env: t.env, status: t.status, statusText: STATUS_TEXT[t.status] ?? t.status,
     reason: reasonKey ?? null, reasonText, takePct: n(t.take_pct), cancelled: t.status === "closed" && isCancelReason(t.close_reason),
-    leverage: n(t.leverage) ?? 10, mgmt: t.mgmt ?? null, mgmtLabel: t.mgmt ? nihilistStrategy(t.mgmt).label : null, peakPct: n(t.peak_pct),
+    leverage: n(t.leverage) ?? 10, mgmt: t.mgmt ?? null, mgmtLabel: t.mgmt ? tradeMgmt(t)?.label ?? null : null, peakPct: n(t.peak_pct),
     signalAt: iso(t.signal_at), receivedAt: iso(t.received_at), entrySentAt: iso(t.entry_sent_at), openedAt: iso(t.opened_at), closedAt: iso(t.closed_at),
     entryDelaySec: sentAt ? Math.round((sentAt - new Date(t.received_at).getTime()) / 100) / 10 : null,
     qty: n(t.qty), entryPrice: n(t.entry_price), stopPrice: n(t.stop_price), takePrice: n(t.take_price),
@@ -339,7 +349,14 @@ export async function executorTradeEvents(id: number): Promise<unknown> {
 }
 
 /** Owner saves one source's trading settings (CAB or Nihilist); returns the error code when the input is wrong. */
-export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promise<{ ok: true; settings: SourceSettings } | { ok: false; code: string }> {
+/** Owner 2026-12-11: equity and money of the owner's account that trades this bot (null when BingX does not answer). */
+export async function ownerBotEquity(source: string): Promise<{ equity: number | null; asset: string }> {
+  const rt = executor ? [...executor.runtimes.values()].find((r) => r.acct.subscriberId === null && r.acct.sources.has(source)) : undefined;
+  const equity = rt ? (await rt.ex.balance("normal").catch(() => null))?.equity ?? null : null;
+  return { equity, asset: rt?.acct.env === "vst" ? "VST" : "USDT" };
+}
+
+export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promise<{ ok: true; settings: SourceSettings } | { ok: false; code: string; message?: string }> {
   if (!b || typeof b !== "object") return { ok: false, code: "invalid_payload" };
   const cur = await getSourceSettings(source);
   const next: SourceSettings = { ...cur };
@@ -355,6 +372,16 @@ export async function saveSourceSettingsFrom(source: SyncSource, b: any): Promis
     if (mode !== "percent" && mode !== "amount") return { ok: false, code: "invalid_allocation_mode" };
     if (!Number.isFinite(value) || value <= 0 || (mode === "percent" && value > 100)) return { ok: false, code: "invalid_allocation_value" };
     next.allocationMode = mode; next.allocationValue = value;
+    // Owner 2026-12-06: the position limit (CAB 5 000, Nihilist 10 000). An amount is checked as is; a percentage
+    // with the balance of the owner's account that trades this bot (when BingX answers — the entry checks it again).
+    const changed = mode !== cur.allocationMode || value !== cur.allocationValue;
+    if (changed && POSITION_LIMITS[source] !== undefined) {
+      const rt = executor ? [...executor.runtimes.values()].find((r) => r.acct.subscriberId === null && r.acct.sources.has(source)) : undefined;
+      const equity = mode === "amount" ? null : rt ? (await rt.ex.balance("normal").catch(() => null))?.equity ?? null : null;
+      const margin = mode === "amount" ? value : equity !== null ? (equity * value) / 100 : null;
+      const breach = margin !== null ? positionOverLimit(source, margin, LEVERAGE) : null;
+      if (breach) return { ok: false, code: "size_limit", message: limitRefusal(breach, rt?.acct.env === "vst" ? "VST" : "USDT", OWNER_NAME) };
+    }
   }
   return { ok: true, settings: await saveSourceSettings(next) };
 }
