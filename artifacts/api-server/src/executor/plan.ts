@@ -148,29 +148,98 @@ export function takeFor(strategy: Strategy, symbol: string): number | null {
  */
 export type Mgmt = {
   id: string; label: string; be: number | null; take: number | null;
-  partial: { at: number; share: number } | null; trail: { act: number; gap: number } | null;
+  /** price (owner 2026-12-12, CAB Stealth): the partial is taken at this price; `at` is then derived from the entry. */
+  partial: { at: number; share: number; price?: number | null } | null; trail: { act: number; gap: number } | null;
+  /** The trailing starts only after the partial (CAB Stealth: the runner trails, the whole position does not). */
+  trailAfterPartial?: boolean;
+};
+/** CAB's exit numbers from its signal (payload.exitRules), owner 2026-12-12. null = not sent / not usable. */
+export type CabExit = {
+  be: number | null; trailAct: number | null; trailGap: number | null; maxHoldH: number | null;
+  /** Stealth: 50% (coreFraction) closed at this price, the rest to B.U. and its own trailing (runnerAct / runnerGap). */
+  coreTakePrice: number | null; coreFraction: number | null; runnerAct: number | null; runnerGap: number | null;
 };
 export type CabRealExitPolicy = { mgmt: Mgmt; maxHoldH: number };
 const mg = (id: string, label: string, p: Partial<Omit<Mgmt, "id" | "label">>): Mgmt =>
   ({ id, label, be: p.be ?? null, take: p.take ?? null, partial: p.partial ?? null, trail: p.trail ?? null });
 export const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
+/**
+ * Owner 2026-12-12: the REAL CAB policy follows CAB's numbers from each signal (no stored copy of CAB's rules) plus the
+ * owner's own partial: 20% at +10% for Impulse Buy and ABNeon; Stealth takes CAB's own 50% at CAB's take price, the
+ * rest at break-even and trailing from +50% at 30 p.p. (CAB's runner), with no break-even before the take. The policy
+ * is stored in the trade's mgmt text (prefix CAB_REAL_V2) so every later pass manages the trade by the numbers it
+ * opened with. Older open trades keep cab_real_partial_v1 (their static rules below).
+ */
+export const CAB_REAL_V2 = "cab_real_v2";
+const OWNER_PARTIAL = { at: 10, share: 0.2 } as const;
+/** When a signal carries no usable exit numbers: CAB's rules as of 2026-12-12. */
+const CAB_FALLBACK: Record<string, CabExit> = {
+  impulse_buy: { be: 5, trailAct: 10, trailGap: 5, maxHoldH: 96, coreTakePrice: null, coreFraction: null, runnerAct: null, runnerGap: null },
+  neon_support_bounce: { be: 10, trailAct: 20, trailGap: 10, maxHoldH: 96, coreTakePrice: null, coreFraction: null, runnerAct: null, runnerGap: null },
+};
+const enc = (o: Record<string, number | null | undefined>) =>
+  [CAB_REAL_V2, ...Object.entries(o).filter(([, v]) => v !== null && v !== undefined && Number.isFinite(v)).map(([k, v]) => `${k}=${v}`)].join(";");
+const fmtN = (v: number) => (Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6))));
+function v2Label(m: { be: number | null; partial: Mgmt["partial"]; trail: Mgmt["trail"]; trailAfterPartial?: boolean }, holdH: number | null): string {
+  const parts: string[] = [];
+  if (m.partial) {
+    parts.push(m.partial.price ? `${Math.round(m.partial.share * 100)}% по ${fmtN(m.partial.price)}` : `${Math.round(m.partial.share * 100)}% на +${fmtN(m.partial.at)}%`);
+  }
+  if (m.trailAfterPartial) parts.push("остаток в безубыток");
+  else if (m.be !== null) parts.push(`безубыток +${fmtN(m.be)}%`);
+  if (m.trail) parts.push(`${m.trailAfterPartial ? "остаток: " : ""}трейлинг с +${fmtN(m.trail.act)}% на ${fmtN(m.trail.gap)} п.п.`);
+  if (holdH) parts.push(`${fmtN(holdH / 24)} дн.`);
+  return parts.join(", ");
+}
+function decodeV2(id: string): Mgmt | null {
+  if (!id.startsWith(CAB_REAL_V2 + ";")) return null;
+  const kv = new Map(id.split(";").slice(1).map((x) => { const [k, v] = x.split("="); return [k!, Number(v)] as const; }));
+  const g = (k: string) => (kv.has(k) && Number.isFinite(kv.get(k)!) ? kv.get(k)! : null);
+  const ps = g("ps");
+  const pp = g("pp");
+  const pa = g("pa");
+  const partial = ps && (pp || pa) ? { at: pa ?? 0, share: ps, price: pp } : null;
+  const ta = g("ta");
+  const tg = g("tg");
+  const trail = ta && tg ? { act: ta, gap: tg } : null;
+  const trailAfterPartial = g("tap") === 1;
+  const be = g("be");
+  return { id, label: v2Label({ be, partial, trail, trailAfterPartial }, g("h")), be, take: null, partial, trail, trailAfterPartial };
+}
 /** New REAL CAB positions only; persisted through the existing mgmt/max_hold_h fields. */
-export function cabRealExitPolicy(pattern: string | null): CabRealExitPolicy | null {
+export function cabRealExitPolicy(pattern: string | null, cab: CabExit | null = null): CabRealExitPolicy | null {
+  if (pattern === "stealth_breakout") {
+    // CAB Stealth v3: its own 50% take at its price; without that price the bot follows CAB's commands instead.
+    if (!cab?.coreTakePrice) return null;
+    const share = cab.coreFraction ?? 0.5;
+    const act = cab.runnerAct ?? 50;
+    const gap = cab.runnerGap ?? 30;
+    const holdH = cab.maxHoldH ?? 168;
+    const id = enc({ pp: cab.coreTakePrice, ps: share, ta: act, tg: gap, tap: 1, h: holdH });
+    return { mgmt: decodeV2(id)!, maxHoldH: holdH };
+  }
+  if (pattern === "impulse_buy" || pattern === "neon_support_bounce") {
+    const fb = CAB_FALLBACK[pattern]!;
+    const be = cab?.be ?? fb.be;
+    const act = cab?.trailAct ?? fb.trailAct;
+    const gap = cab?.trailGap ?? fb.trailGap;
+    const holdH = cab?.maxHoldH ?? fb.maxHoldH;
+    const id = enc({ be, pa: OWNER_PARTIAL.at, ps: OWNER_PARTIAL.share, ta: act, tg: gap, h: holdH });
+    return { mgmt: decodeV2(id)!, maxHoldH: holdH ?? 96 };
+  }
+  return null;
+}
+/** Older open REAL CAB trades (before 2026-12-12): their static rules. */
+function cabRealExitPolicyV1(pattern: string | null): Mgmt | null {
   if (pattern === "impulse_buy") {
-    return {
-      mgmt: mg(CAB_REAL_MGMT_ID, "20% на +10%, остаток в безубыток, трейлинг с +20% на 20 п.п., 5 дней", {
-        be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 20 },
-      }),
-      maxHoldH: 120,
-    };
+    return mg(CAB_REAL_MGMT_ID, "20% на +10%, остаток в безубыток, трейлинг с +20% на 20 п.п., 5 дней", {
+      be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 20 },
+    });
   }
   if (pattern === "stealth_breakout" || pattern === "neon_support_bounce") {
-    return {
-      mgmt: mg(CAB_REAL_MGMT_ID, "20% на +10%, безубыток +10%, трейлинг с +20% на 10 п.п., 4 дня", {
-        be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 10 },
-      }),
-      maxHoldH: 96,
-    };
+    return mg(CAB_REAL_MGMT_ID, "20% на +10%, безубыток +10%, трейлинг с +20% на 10 п.п., 4 дня", {
+      be: 10, partial: { at: 10, share: 0.2 }, trail: { act: 20, gap: 10 },
+    });
   }
   return null;
 }
@@ -180,7 +249,8 @@ export function cabRealExitPolicy(pattern: string | null): CabRealExitPolicy | n
  * CAB REAL trade «Полностью как торгует Нигилист»).
  */
 export function tradeMgmt(t: { mgmt: string | null; source: string; pattern: string | null }): Mgmt | null {
-  if (t.mgmt === CAB_REAL_MGMT_ID) return t.source === "cab" ? cabRealExitPolicy(t.pattern)?.mgmt ?? null : null;
+  if (t.mgmt?.startsWith(CAB_REAL_V2 + ";")) return t.source === "cab" ? decodeV2(t.mgmt) : null;
+  if (t.mgmt === CAB_REAL_MGMT_ID) return t.source === "cab" ? cabRealExitPolicyV1(t.pattern) : null;
   return nihilistStrategy(t.mgmt);
 }
 /** The four ways the owner chose (2026-11-03). Ids match the Nihilist report. */
@@ -206,9 +276,12 @@ export function manageStep(p: {
   const tighter = (a: number, b: number) => (p.side === "long" ? b > a : b < a);
   let stop = p.stop;
   let be = p.beMoved;
-  const partial = Boolean(p.m.partial && !p.partialDone && p.peakPct >= p.m.partial.at);
+  // Owner 2026-12-12: a partial at a price (CAB Stealth) is reached when the peak passes that price from this entry.
+  const partialAt = p.m.partial ? (p.m.partial.price ? movePct(p.side, p.entry, p.m.partial.price) : p.m.partial.at) : Infinity;
+  const partial = Boolean(p.m.partial && !p.partialDone && p.peakPct >= partialAt);
   if ((partial || (p.m.be !== null && p.peakPct >= p.m.be)) && !be) { be = true; if (tighter(stop, p.entry)) stop = p.entry; }
-  if (p.m.trail && p.peakPct >= p.m.trail.act) {
+  const trailAllowed = !p.m.trailAfterPartial || p.partialDone || partial;
+  if (p.m.trail && trailAllowed && p.peakPct >= p.m.trail.act) {
     const t = price(p.peakPct - p.m.trail.gap);
     if (tighter(stop, t) && Math.abs(movePct(p.side, p.entry, t) - movePct(p.side, p.entry, stop)) >= TRAIL_STEP_PCT) stop = t;
   }

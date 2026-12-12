@@ -24,7 +24,7 @@ import { LEVERAGE, marginFor, type Account } from "./accounts";
 import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
 import { getPatternSizes, sizeScope } from "./pattern-sizes";
 import {
-  ENTRY_ATTEMPTS, SIGNAL_TTL_MS, cabRealExitPolicy, tradeMgmt, closeSide, entryLimitPrice, entryPriceLimit, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
+  ENTRY_ATTEMPTS, SIGNAL_TTL_MS, cabRealExitPolicy, type CabExit, tradeMgmt, closeSide, entryLimitPrice, entryPriceLimit, entryQuantity, liquidationSafe, manageStep, movePct, nihilistStrategy, openSide, pnl, posSide, stopValid,
   releaseAmount, stopAt, takeFor, takePrice, topUpAmount, TRIGGER_PRICE, type Side,
 } from "./plan";
 import {
@@ -49,6 +49,8 @@ export type SignalIn = {
   maxHoldH?: number | null;
   /** Bitcoin MM: the leverage of its signal (the default unless the user set their own). */
   signalLeverage?: number | null;
+  /** CAB: its exit numbers from the signal (payload.exitRules), owner 2026-12-12 — the REAL policy follows them. */
+  cabExit?: CabExit | null;
 };
 export type CommandIn = {
   commandId: string; sourceSignalId: string; symbol: string; type: "close" | "move_stop" | "cancel_entry" | "position_review";
@@ -271,7 +273,15 @@ export function createExecutor(deps: {
     // A network error here is not «no such coin»: go on with the symbol as sent (the entry reports its own error).
     const mapped = await rt.ex.resolveSymbol(sigIn.symbol, "entry").catch(() => ({ symbol: sigIn.symbol, factor: 1 }));
     const sig: SignalIn = mapped && mapped.symbol !== sigIn.symbol
-      ? { ...sigIn, symbol: mapped.symbol, stop: sigIn.stop * mapped.factor }
+      ? {
+          ...sigIn,
+          symbol: mapped.symbol,
+          stop: sigIn.stop * mapped.factor,
+          // Owner 2026-12-12: CAB's per-signal take price (Stealth) is rescaled like the stop.
+          cabExit: sigIn.cabExit
+            ? { ...sigIn.cabExit, coreTakePrice: sigIn.cabExit.coreTakePrice === null ? null : sigIn.cabExit.coreTakePrice * mapped.factor }
+            : sigIn.cabExit,
+        }
       : sigIn;
     // Nihilist: its own settings (owner 2026-11-03) — on/off, size, strategy, subscribers apart from CAB.
     // Every source has its own settings (owner 2026-11-03): on/off, size, subscribers; Nihilist also its strategy.
@@ -280,7 +290,14 @@ export function createExecutor(deps: {
     if (a.subscriberId !== null && (!a.sources.has(sig.source) || !src.subscribers)) return;
     const nh = sig.source === "nihilist" ? src : null;
     const nhSettings = nh ? await getNihilistSettings(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`, nh.strategy) : null;
-    const cabRealPolicy = sig.source === "cab" && a.env === "real" ? cabRealExitPolicy(sig.pattern) : null;
+    // Owner 2026-12-12: REAL — CAB's numbers plus the owner's 20% at +10% (IB, ABNeon). Stealth in every account: CAB's
+    // own plan (50% at its take price, the rest at B.U. and trailing) when the account follows CAB (no own take) — CAB
+    // sends no stop move for the runner's B.U.
+    const cabRealPolicy =
+      sig.source === "cab" &&
+      (a.env === "real" || (sig.pattern === "stealth_breakout" && takeFor(a.strategy, sig.symbol) === null))
+        ? cabRealExitPolicy(sig.pattern, sig.cabExit ?? null)
+        : null;
     const mgmt = nhSettings
       ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy)
       : cabRealPolicy?.mgmt ?? null;
