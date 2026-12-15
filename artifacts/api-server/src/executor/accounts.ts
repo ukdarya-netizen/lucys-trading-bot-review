@@ -9,7 +9,8 @@
  *   sub-<id>-vst   — approved subscribers with trading started on VST and a
  *                    saved key; their size and strategy from the cabinet
  *                    (only with EXECUTOR_SUBSCRIBERS=1).
- * Real accounts are not enabled here yet.
+ *   sub-<id>-real  — approved subscribers with real_allowed, verified real key,
+ *                    and trading started on REAL (only with EXECUTOR_SUBSCRIBERS=1).
  */
 import { createDecipheriv, createHash } from "node:crypto";
 import { pool } from "@workspace/db";
@@ -150,30 +151,60 @@ export async function loadAccounts(): Promise<Account[]> {
   // Subscribers join only when the owner turns them on (EXECUTOR_SUBSCRIBERS=1).
   if (process.env.EXECUTOR_SUBSCRIBERS !== "1") return out;
   try {
+    const openSubRows = await pool.query<{ account_id: string }>(
+      "SELECT DISTINCT account_id FROM ex_trades WHERE account_id LIKE 'sub-%' AND status IN ('opening','open','closing','unknown')",
+    );
+    const openSubAccounts = new Set(openSubRows.rows.map((x) => x.account_id));
     const r = await pool.query(
       `SELECT id, name, email, strategy, pattern_exit, patterns, api_key_encrypted, api_secret_encrypted,
-              allocation_mode, allocation_value, trading_started_at, trade_sources
+              allocation_mode, allocation_value, trading_started_at, trade_sources,
+              trading_account, trading_enabled, real_allowed, real_key_verified_at
        FROM subscribers
-       WHERE status = 'approved' AND trading_account = 'vst'
+       WHERE status = 'approved' AND trading_account IN ('vst', 'real')
          AND (subscribed_until IS NULL OR subscribed_until > now())
          AND api_key_encrypted IS NOT NULL AND api_secret_encrypted IS NOT NULL
          -- «Стоп» stops new entries only (accountEntryAllowed): open trades are led to the end (owner 2026-11-09).
          -- When the subscription ends or access is blocked the account is disconnected at once, open trades included.
          AND (trading_enabled OR EXISTS (
-           SELECT 1 FROM ex_trades t WHERE t.account_id = 'sub-' || subscribers.id || '-vst'
+           SELECT 1 FROM ex_trades t
+           WHERE t.account_id IN ('sub-' || subscribers.id || '-vst', 'sub-' || subscribers.id || '-real')
              AND t.status IN ('opening','open','closing','unknown')))`,
     );
     for (const s of r.rows) {
+      let key: string;
+      let secret: string;
       try {
+        key = decryptSecret(s.api_key_encrypted);
+        secret = decryptSecret(s.api_secret_encrypted);
+      } catch {
+        continue; // unreadable key: this subscriber is skipped until the key is saved again
+      }
+      const activeEnv: Env = s.trading_account === "real" ? "real" : "vst";
+      const labelWho = s.name || s.email || `подписчик ${s.id}`;
+      const allocation = { mode: s.allocation_mode === "amount" ? "amount" as const : "percent" as const, value: Number(s.allocation_value) || 1 };
+      const strategy = resolveStrategy(s);
+      const startedAt = s.trading_started_at ? new Date(s.trading_started_at).getTime() : Date.now();
+      const subscriberId = Number(s.id);
+      const sources = new Set(String(s.trade_sources ?? "cab").split(",").map((x: string) => x.trim()).filter(Boolean));
+      for (const env of ["vst", "real"] as const) {
+        const accountId = `sub-${s.id}-${env}`;
+        const hasOpen = openSubAccounts.has(accountId);
+        const canTradeActive = env === activeEnv && Boolean(s.trading_enabled)
+          && (env !== "real" || (Boolean(s.real_allowed) && Boolean(s.real_key_verified_at)));
+        if (!canTradeActive && !hasOpen) continue;
         out.push({
-          id: `sub-${s.id}-vst`, label: `BingX VST · ${s.name || s.email || `подписчик ${s.id}`}`, env: "vst",
-          key: decryptSecret(s.api_key_encrypted), secret: decryptSecret(s.api_secret_encrypted),
-          allocation: { mode: s.allocation_mode === "amount" ? "amount" : "percent", value: Number(s.allocation_value) || 1 },
-          strategy: resolveStrategy(s), startedAt: s.trading_started_at ? new Date(s.trading_started_at).getTime() : Date.now(),
-          subscriberId: Number(s.id),
-          sources: new Set(String(s.trade_sources ?? "cab").split(",").map((x: string) => x.trim()).filter(Boolean)),
+          id: accountId,
+          label: `BingX ${env === "real" ? "REAL" : "VST"} · ${labelWho}`,
+          env,
+          key,
+          secret,
+          allocation,
+          strategy,
+          startedAt,
+          subscriberId,
+          sources,
         });
-      } catch { /* unreadable key: this subscriber is skipped until the key is saved again */ }
+      }
     }
   } catch { /* no subscribers table yet */ }
   return out;

@@ -25,7 +25,7 @@ async function executorTradingControlStates() {
   return Promise.all(CONTROL_TARGETS.map(async (target) => {
     const setting = await getTradingControl(target);
     const activeAccounts = (status.accounts ?? []).filter((account) =>
-      account.env === "vst" && (target === "owner" ? account.id.startsWith("owner-") : account.id.startsWith("sub-"))
+      target === "owner" ? (account.env === "vst" && account.id.startsWith("owner-")) : account.id.startsWith("sub-")
     ).length;
     const canManage = productionTrading();
     const ownerConfigured = owner.mode === "vst"

@@ -75,9 +75,11 @@ export async function accountEntryAllowed(account: Account, releasedAt: number, 
   if (!control.enabled || releasedAt < control.startedAt) return false;
   const result = await pool.query(
     `SELECT 1 FROM subscribers WHERE id = $1 AND status = 'approved' AND trading_enabled
-     AND trading_account = 'vst' AND (subscribed_until IS NULL OR subscribed_until > now())
+     AND trading_account = $3
+     AND ($3 <> 'real' OR (real_allowed AND real_key_verified_at IS NOT NULL))
+     AND (subscribed_until IS NULL OR subscribed_until > now())
      AND (trading_started_at IS NULL OR trading_started_at <= to_timestamp($2 / 1000.0))`,
-    [account.subscriberId, releasedAt],
+    [account.subscriberId, releasedAt, account.env],
   );
   return Boolean(result.rowCount);
 }

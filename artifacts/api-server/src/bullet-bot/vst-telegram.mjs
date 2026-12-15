@@ -804,8 +804,9 @@ export function createSourceSyncLivenessAlerter({ token, chatId, fetcher = fetch
   };
 }
 
-// Only trade outcomes reach the chat; all technical rows stay in the ledger.
-// Equivalent outcome events for one signal share the repeat window.
+// Only confirmed trade outcomes and material progress reach the chat;
+// technical and security rows stay in the ledger.
+// Equivalent event keys for one signal share the repeat window.
 const VST_TELEGRAM_REPEAT_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 /** "BingX VST · X" -> "BingX REAL · X"; VST amounts are USDT on the real account. */
@@ -815,6 +816,23 @@ export function toRealAccountText(message) {
 
 export function isUserFacingVstEvent(row) {
   return vstTradeOutcome(row) !== null;
+}
+
+function userFacingEventKey(row) {
+  const outcome = vstTradeOutcome(row);
+  if (outcome === "stop_moved" || outcome === "partial" || outcome === "partial_stop") {
+    const detail = row.detail ?? {};
+    const request = row.request ?? {};
+    const result = row.outcome ?? {};
+    const progressId = row.client_order_id ??
+      detail.orderId ?? detail.fill?.orderId ??
+      result.fill?.orderId ?? request.clientOrderId ??
+      detail.stopPrice ?? request.stopPrice ??
+      `${detail.quantity ?? request.quantity ?? ""}:${detail.remainingQuantity ?? request.nextPolicy?.remainingQuantity ?? ""}`;
+    const reason = request.reason ?? detail.reason ?? "";
+    return `${outcome}|${row.kind}|${reason}|${progressId}`;
+  }
+  return outcome;
 }
 
 /**
@@ -865,7 +883,7 @@ export function createVstTelegramNotifier({ pool, token, chatId, chatIds = [], f
           else cooledDownIds.push(eventId);
         }
         const result = await client.query(
-          `SELECT e.id, e.kind, e.detail, e.created_at, e.source_signal_id, s.body, i.request, i.outcome
+          `SELECT e.id, e.kind, e.detail, e.created_at, e.source_signal_id, e.client_order_id, s.body, i.request, i.outcome
            FROM vst_events e
            LEFT JOIN vst_signals s ON s.source_signal_id = e.source_signal_id
            LEFT JOIN vst_order_intents i ON i.client_order_id = e.client_order_id
@@ -888,7 +906,7 @@ export function createVstTelegramNotifier({ pool, token, chatId, chatIds = [], f
           if (retryAt > Date.now()) continue;
           let suppress = !isUserFacingVstEvent(row) ||
             !/^[A-Z0-9]{1,20}USDT$/.test(row.body?.symbol ?? "");
-          const repeatKey = `${vstTradeOutcome(row)}|${row.source_signal_id ?? row.id}`;
+          const repeatKey = `${userFacingEventKey(row)}|${row.source_signal_id ?? row.id}`;
           const lastPosted = postedAtByKey.get(repeatKey);
           if (!suppress && lastPosted != null &&
               Date.now() - lastPosted < VST_TELEGRAM_REPEAT_WINDOW_MS) {
@@ -900,7 +918,7 @@ export function createVstTelegramNotifier({ pool, token, chatId, chatIds = [], f
           // itself a suppressed repeat of a posted one).
           if (!suppress && row.source_signal_id) {
             const earlier = await client.query(
-              `SELECT prior.kind, prior.detail, i.request, i.outcome
+              `SELECT prior.kind, prior.detail, prior.client_order_id, i.request, i.outcome
                FROM vst_events prior
                LEFT JOIN vst_order_intents i ON i.client_order_id = prior.client_order_id
                WHERE prior.source_signal_id = $1 AND prior.id < $2
@@ -908,8 +926,8 @@ export function createVstTelegramNotifier({ pool, token, chatId, chatIds = [], f
                ORDER BY prior.id DESC LIMIT 200`,
               [row.source_signal_id, row.id],
             );
-            const outcome = vstTradeOutcome(row);
-            if ((earlier.rows ?? []).some((prior) => vstTradeOutcome(prior) === outcome)) {
+            const eventKey = userFacingEventKey(row);
+            if ((earlier.rows ?? []).some((prior) => userFacingEventKey(prior) === eventKey)) {
               suppress = true;
             }
           }

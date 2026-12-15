@@ -502,7 +502,7 @@ function SubscriptionBanner({ sub }: { sub: Subscription }) {
     Подписка активна до <b>{until}</b>{leftDays <= 3 ? ` — осталось ${leftDays} дн.` : ""}.</p>;
 }
 
-/** Telegram for subscription messages (owner 2026-11-03, as CAB): /start in the bot → Chat ID → saved here. */
+/** Telegram subscription and trade notifications: /start in the bot → Chat ID → saved here. */
 function TelegramLink({ sub, bot, onChanged }: { sub: Subscription; bot: string | null; onChanged: () => void }) {
   const [chatId, setChatId] = useState(sub.telegramChatId ?? "");
   const [message, setMessage] = useState<string | null>(null);
@@ -514,9 +514,9 @@ function TelegramLink({ sub, bot, onChanged }: { sub: Subscription; bot: string 
   const linked = Boolean(sub.telegramChatId);
   return (
     <section className={`border bg-card p-5 ${linked ? "border-success/40" : "border-border"}`}>
-      <h2 className="mb-2 text-base font-bold">Telegram — сообщения о подписке</h2>
+      <h2 className="mb-2 text-base font-bold">Telegram — уведомления о подписке и сделках</h2>
       <p className="mb-3 text-sm text-muted-foreground">
-        Сюда бот напишет об одобрении заявки, продлении и окончании подписки.
+        Сюда бот напишет об одобрении заявки, продлении и окончании подписки, а также об открытии, частичном закрытии, переносе стопа и закрытии сделок на BingX VST.
         {" "}Откройте {bot ? <a className="text-primary underline" href={`https://t.me/${bot}`} target="_blank" rel="noreferrer">@{bot}</a> : "бота"} в Telegram,
         нажмите /start — бот пришлёт ваш Chat ID. Впишите его сюда.
       </p>

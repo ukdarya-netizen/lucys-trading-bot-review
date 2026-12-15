@@ -1,6 +1,6 @@
 import { isFullTakeReason, isFullTakeStrategy } from "./fixed-price-take-profit.mjs";
-// Owner policy: Telegram reports trade outcomes only. Diagnostics, watchdogs,
-// margin operations and intermediate reconciliation remain in logs/the journal.
+// Telegram reports confirmed trade outcomes and material progress only.
+// Diagnostics, watchdogs, margin operations and security alerts remain out of chat.
 export const TECHNICAL_TELEGRAM_ALERTS_ENABLED = false;
 
 const ENTRY_KINDS = new Set([
@@ -46,8 +46,12 @@ export function vstTradeOutcome(event) {
   if (event.kind === "vst_full_take_close_stuck") return "take_stuck";
   if (event.kind === "vst_triggered_stop_verified") return "stop";
   if (event.kind === "vst_impulse_triggered_stop_verified") {
-    return Number(detail.residualQuantity ?? 0) === 0 ? "stop" : null;
+    return Number(detail.residualQuantity ?? 0) === 0 ? "stop" : "partial_stop";
   }
+  if (event.kind === "vst_impulse_partial_close_cleanup_pending") return "partial";
+  if (event.kind === "vst_raise_stop_verified" ||
+      event.kind === "vst_impulse_split_stop_upgrade_completed" ||
+      event.kind === "vst_impulse_sole_core_stop_raised") return "stop_moved";
   if ([
     "vst_impulse_sole_split_leg_closed",
     "vst_impulse_full_split_position_closed",
@@ -60,8 +64,15 @@ export function vstTradeOutcome(event) {
   }
   if (event.kind === "vst_action_reconciled") {
     const operation = event.request?.operation ?? event.outcome?.operation;
-    return operation === "close_leg" && event.request?.nextPolicy?.status === "closed"
-      ? confirmedCloseOutcome(event) : null;
+    if (operation === "close_leg") {
+      if (event.request?.nextPolicy?.status === "closed") return confirmedCloseOutcome(event);
+      const sourceEvidence = event.request?.sourceExit?.evidence ??
+        event.request?.nextPolicy?.sourceExitEvidence;
+      if (sourceEvidence?.sourceStatus === "cancelled") return null;
+      return event.request?.nextPolicy?.status === "open" ? "partial" : null;
+    }
+    return ["raise_stop", "set_runner_break_even"].includes(operation) &&
+      event.request?.nextPolicy?.status === "open" ? "stop_moved" : null;
   }
   if (event.kind === "exchange_history_provenance") return confirmedCloseOutcome(event);
   if (event.kind === "source_exit_completed" && detail.outcome === "closed") {
@@ -76,6 +87,9 @@ export function vstTradeOutcome(event) {
 
 const OUTCOME_TEXT = {
   opened: "Позиция открыта.",
+  partial: "Часть позиции закрыта; остаток остаётся в работе.",
+  partial_stop: "Часть позиции закрыта защитным стопом; остаток остаётся в работе.",
+  stop_moved: "Защитный стоп передвинут и подтверждён биржей.",
   not_opened: "Позиция не открыта.",
   closed: "Позиция закрыта.",
   cancelled: "Позиция закрыта: сигнал отменён.",
@@ -86,6 +100,47 @@ const OUTCOME_TEXT = {
   take_delayed: "Цена достигла +5%, но позиция ещё не закрыта. Бот продолжает закрывать её. Стоп-лосс на бирже сохраняется.",
   take_stuck: "Позиция не закрыта через 15 минут после достижения +5%. Закройте её вручную на BingX VST. Стоп-лосс на бирже сохраняется.",
 };
+
+const PROGRESS_REASON_TEXT = {
+  breakeven_stop: "безубыток",
+  protected_profit_floor: "защищённая прибыль",
+  percentage_point_trailing_stop: "трейлинг",
+  runner_percentage_point_trailing_stop: "трейлинг раннера",
+};
+
+function displayNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? String(Number(parsed.toPrecision(8))) : null;
+}
+
+function progressDetails(event, outcome) {
+  const detail = event?.detail ?? {};
+  const request = event?.request ?? {};
+  const result = event?.outcome ?? {};
+  const fill = detail.fill ?? result.fill ?? {};
+  const lines = [];
+  if (outcome === "opened") {
+    const entry = displayNumber(detail.verifiedFillPrice ?? detail.fillPrice ?? fill.price);
+    const quantity = displayNumber(detail.fillQuantity ?? detail.quantity ?? fill.quantity);
+    const stop = displayNumber(detail.initialStop ?? detail.stopPrice ?? request.stopPrice);
+    const leverage = displayNumber(detail.leverage);
+    if (entry) lines.push(`Вход ${entry}${quantity ? ` · объём ${quantity}` : ""}`);
+    if (stop) lines.push(`Стоп ${stop}${leverage ? ` · плечо ${leverage}x` : ""}`);
+  } else if (outcome === "stop_moved") {
+    const stop = displayNumber(detail.stopPrice ?? request.stopPrice ?? result.stop?.stopPrice);
+    const reason = PROGRESS_REASON_TEXT[request.reason] ?? PROGRESS_REASON_TEXT[detail.reason];
+    lines.push(`Новый стоп${reason ? ` (${reason})` : ""}${stop ? `: ${stop}` : ""}`);
+  } else if (outcome === "partial" || outcome === "partial_stop") {
+    const quantity = displayNumber(detail.quantity ?? request.quantity ?? fill.quantity);
+    const remaining = displayNumber(detail.remainingQuantity ?? request.nextPolicy?.remainingQuantity);
+    const price = displayNumber(detail.fillPrice ?? fill.price);
+    const parts = [quantity ? `закрыто ${quantity}` : null, remaining ? `осталось ${remaining}` : null, price ? `цена ${price}` : null]
+      .filter(Boolean);
+    if (parts.length) lines.push(parts.join(" · "));
+  }
+  return lines;
+}
 
 const TAKE_CLOSE_REASONS = [
   [/^native_take_/, "тейк на бирже исполнен, бот подтверждает закрытие"],
@@ -157,6 +212,7 @@ export function formatVstTradeOutcome(event) {
   const symbol = event?.symbol ?? event?.body?.symbol;
   if (!outcome || !/^[A-Z0-9]{1,20}USDT$/.test(symbol ?? "")) return null;
   const lines = [`BingX VST · ${symbol}`, OUTCOME_TEXT[outcome]];
+  lines.push(...progressDetails(event, outcome));
   if (outcome === "not_opened") {
     lines.push(`Причина: ${notOpenedReasonText(event?.detail?.reason)}`);
     const blocked = BLOCKED_BY_TEXT[event?.detail?.blockedBy];

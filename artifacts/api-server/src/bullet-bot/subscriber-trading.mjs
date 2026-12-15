@@ -380,6 +380,12 @@ export function createSubscriberTradingManager({
     const ownerChatId = configuration.TELEGRAM_CHAT_ID ? String(configuration.TELEGRAM_CHAT_ID) : "";
     const subscriberChatId = sub.telegram_chat_id ? String(sub.telegram_chat_id) : "";
     const chatIds = [...new Set([ownerChatId, subscriberChatId].filter(Boolean))];
+    if (!subscriberChatId) {
+      log(`Subscriber ${id} trade notifications not delivered: Telegram chat is not linked`);
+    }
+    if (!token) {
+      log(`Subscriber ${id} Telegram notifications unavailable: bot token is not configured`);
+    }
     if (token && chatIds.length) {
       try {
         await pool.query(
@@ -394,6 +400,8 @@ export function createSubscriberTradingManager({
       } catch (error) {
         log(`Subscriber ${id} Telegram notifications unavailable: ${error instanceof Error ? error.message : "error"}`);
       }
+    } else if (token && !chatIds.length) {
+      log(`Subscriber ${id} Telegram notifications unavailable: no recipient chat is configured`);
     }
     runners.set(key, runner);
     log(`Subscriber ${id} ${draining ? "DRAINING (open positions only) " : ""}trading worker started on ${account.toUpperCase()} (${sub.strategy} → ${strategy.exitStrategy}${strategy.patterns ? ` [${strategy.patterns.join(",")}]` : ""}, ${positionProfile.allocation.mode} ${positionProfile.allocation.value}, ${positionProfile.marginMode} ${positionProfile.leverage}x)`);

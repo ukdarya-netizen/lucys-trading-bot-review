@@ -332,7 +332,8 @@ router.get("/me/results", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT source, symbol, side, status, close_reason, pnl, pnl_pct, opened_at, closed_at FROM ex_trades
-       WHERE account_id = $1 AND status IN ('open','closing','closed') ORDER BY coalesce(closed_at, opened_at) DESC NULLS LAST LIMIT 300`, [`sub-${row.id}-vst`]);
+       WHERE account_id = ANY($1::text[]) AND status IN ('open','closing','closed') ORDER BY coalesce(closed_at, opened_at) DESC NULLS LAST LIMIT 300`,
+      [[`sub-${row.id}-vst`, `sub-${row.id}-real`]]);
     res.json({ trades: rows.map((t: any) => ({
       source: t.source, symbol: t.symbol, side: t.side, status: t.status, closeReason: t.close_reason,
       closeText: t.close_reason ? closeReasonText(t.close_reason, t.source) : null,
@@ -857,12 +858,18 @@ router.get("/journal/subscribers", requireJournalSession, requireJournalOwner, a
   // Results of the new trading bot per person and signal source (owner 2026-11-03).
   const ex = await executorStatsByAccount();
   const list = (rows as Row[]).map((row) => {
-    const s = ex.get(`sub-${row.id}-vst`);
+    const sv = ex.get(`sub-${row.id}-vst`);
+    const sr = ex.get(`sub-${row.id}-real`);
+    const add = (src: StatSrc): SrcStat => ({
+      closed: (sv?.[src].closed ?? 0) + (sr?.[src].closed ?? 0),
+      pnl: Number(((sv?.[src].pnl ?? 0) + (sr?.[src].pnl ?? 0)).toFixed(4)),
+    });
+    const bySource = { cab: add("cab"), nihilist: add("nihilist"), btc: add("btc") };
     const stats = {
-      closed: s ? s.cab.closed + s.nihilist.closed + s.btc.closed : 0,
-      netUsdt: s ? Number((s.cab.pnl + s.nihilist.pnl + s.btc.pnl).toFixed(4)) : 0,
-      openPositions: s ? s.open : 0,
-      bySource: s ? { cab: s.cab, nihilist: s.nihilist, btc: s.btc } : { cab: { closed: 0, pnl: 0 }, nihilist: { closed: 0, pnl: 0 }, btc: { closed: 0, pnl: 0 } },
+      closed: bySource.cab.closed + bySource.nihilist.closed + bySource.btc.closed,
+      netUsdt: Number((bySource.cab.pnl + bySource.nihilist.pnl + bySource.btc.pnl).toFixed(4)),
+      openPositions: (sv?.open ?? 0) + (sr?.open ?? 0),
+      bySource,
     };
     return { ...publicView(row), stats };
   });

@@ -38,6 +38,7 @@ test("pending, technical and unknown events cannot masquerade as trade outcomes"
     "vst_margin_top_up_funded_but_unsafe", "vst_margin_top_up_unconfirmed",
     "vst_stop_protection_degraded", "vst_position_management_diagnostic",
     "vst_pre_runner_close_retry_limit", "vst_action_unresolved",
+    "vst_security_alert", "bot_health_warning",
     "vst_worker_error", "vst_signal_status_changed", "future_event",
   ]) {
     const row = event(kind, {
@@ -58,10 +59,45 @@ test("pending, technical and unknown events cannot masquerade as trade outcomes"
   })), null, "no confirmed entry is not proof of no execution");
   assert.equal(vstTradeOutcome(event("vst_action_reconciled", {
     request: { operation: "close_leg", nextPolicy: { status: "open" } },
-  })), null, "a partial fill must not be described as a full close");
+  })), "partial", "a confirmed partial fill is reported as progress, not a full close");
   assert.equal(vstTradeOutcome(event("vst_impulse_triggered_stop_verified", {
     detail: { residualQuantity: 12 },
-  })), null);
+  })), "partial_stop");
+  assert.match(formatVstTradeOutcome(event("vst_impulse_triggered_stop_verified", {
+    detail: { residualQuantity: 12 },
+  })), /Часть позиции закрыта защитным стопом/);
+});
+
+test("verified subscriber trade progress includes partial exits and stop moves, but not technical events", () => {
+  const partial = event("vst_action_reconciled", {
+    detail: {},
+    request: {
+      operation: "close_leg",
+      quantity: "2",
+      nextPolicy: { status: "open", remainingQuantity: "3" },
+    },
+    outcome: { fill: { price: "105", quantity: "2" } },
+  });
+  assert.equal(vstTradeOutcome(partial), "partial");
+  assert.equal(formatVstTradeOutcome(partial), [
+    "BingX VST · WOOUSDT",
+    "Часть позиции закрыта; остаток остаётся в работе.",
+    "закрыто 2 · осталось 3 · цена 105",
+  ].join("\n"));
+
+  const moved = event("vst_raise_stop_verified", {
+    detail: { stopPrice: "101.25" },
+    request: { reason: "breakeven_stop" },
+  });
+  assert.equal(vstTradeOutcome(moved), "stop_moved");
+  assert.equal(formatVstTradeOutcome(moved), [
+    "BingX VST · WOOUSDT",
+    "Защитный стоп передвинут и подтверждён биржей.",
+    "Новый стоп (безубыток): 101.25",
+  ].join("\n"));
+
+  assert.equal(vstTradeOutcome(event("vst_margin_top_up_verified")), null);
+  assert.equal(vstTradeOutcome(event("vst_position_management_diagnostic")), null);
 });
 
 test("confirmed close paths are covered without calling a market close a stop loss", () => {
@@ -239,6 +275,77 @@ test("a restart does not repeat an opening already posted for the same signal", 
   await make().tick(); // a fresh notifier = a restart; its memory is empty
   assert.deepEqual(messages, ["BingX VST · WOOUSDT\nПозиция открыта."]);
   assert.equal(acknowledged.size, 2);
+});
+
+test("the subscriber receives each distinct verified trade-progress update", async () => {
+  const rows = [
+    event("vst_entry_verified", {
+      detail: { fillPrice: "100", fillQuantity: "5", initialStop: "95", leverage: 10 },
+    }),
+    event("vst_action_reconciled", {
+      detail: {},
+      request: {
+        operation: "close_leg", quantity: "2",
+        nextPolicy: { status: "open", remainingQuantity: "3" },
+      },
+      outcome: { fill: { price: "105", quantity: "2" } },
+    }),
+    event("vst_raise_stop_verified", {
+      detail: { stopPrice: "100" },
+      request: { reason: "breakeven_stop" },
+    }),
+    event("vst_raise_stop_verified", {
+      detail: { stopPrice: "110" },
+      request: { reason: "percentage_point_trailing_stop" },
+    }),
+  ].map((row, index) => ({
+    ...row,
+    id: String(index + 1),
+    client_order_id: `progress-${index + 1}`,
+    source_signal_id: "subscriber-progress-signal",
+    body: { symbol: row.symbol },
+    created_at: new Date(),
+  }));
+  const acknowledged = new Set();
+  const messages = [];
+  const pool = {
+    async connect() {
+      return {
+        async query(sql, params) {
+          if (sql.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+          if (sql.includes("pg_advisory_unlock")) return { rows: [{ released: true }] };
+          if (sql.includes("FROM vst_events e")) {
+            return { rows: rows.filter((row) => !acknowledged.has(row.id)) };
+          }
+          if (sql.includes("FROM vst_events prior")) {
+            return { rows: rows.filter((row) => acknowledged.has(row.id) &&
+              row.source_signal_id === params[0] && Number(row.id) < Number(params[1])) };
+          }
+          if (sql.includes("SET telegram_sent_at")) {
+            acknowledged.add(params[0]);
+            return { rows: [] };
+          }
+          throw new Error("unexpected SQL");
+        },
+        release() {},
+      };
+    },
+  };
+  const notifier = createVstTelegramNotifier({
+    pool, token: "123:TEST_TOKEN", chatId: "-101", chatIds: ["-202"],
+    fetcher: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if (body.chat_id === "-202") messages.push(body.text);
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  for (let index = 0; index < rows.length; index++) await notifier.tick();
+  assert.equal(messages.length, 4);
+  assert.match(messages[0], /Позиция открыта\.\nВход 100 · объём 5\nСтоп 95 · плечо 10x/);
+  assert.match(messages[1], /Часть позиции закрыта.*\nзакрыто 2 · осталось 3 · цена 105/);
+  assert.match(messages[2], /Новый стоп \(безубыток\): 100/);
+  assert.match(messages[3], /Новый стоп \(трейлинг\): 110/);
+  assert.equal(acknowledged.size, rows.length);
 });
 
 test("a quarantined position is reported once in plain text", () => {
