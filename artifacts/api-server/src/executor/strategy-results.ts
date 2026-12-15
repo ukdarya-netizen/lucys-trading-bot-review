@@ -337,9 +337,9 @@ export async function ownCabReport(daysRaw: unknown) {
   return { own: true, days, ...span(list), signals: list.length, trades: closed, exits: bucket(list, ids, () => true), byPattern, calculatedAt: await lastPass() };
 }
 
-/** Nihilist: one dataset «bot» in the shape of Nihilist's report (groups long_filtered / long_all / short). */
+/** Nihilist: one dataset «bot» (all received signals, unfiltered, last 180 days). */
 export async function ownNihilistDataset() {
-  const list = await storedFor("nihilist", null);
+  const list = await storedFor("nihilist", 180);
   const ms = nihilistStrategies();
   const ids = ms.map((m) => m.id);
   const longs = bucket(list, ids, (s) => s.signal.side === "long");
@@ -347,6 +347,6 @@ export async function ownNihilistDataset() {
   const grp = (b: Record<string, Stats>) => ms.map((m) => ({ id: m.id, label: m.label, stats: b[m.id]! }));
   return {
     name: "bot" as const, ...span(list), trades: list.filter((s) => s.ways.source?.status === "closed").length,
-    groups: { long_filtered: grp(longs), long_all: grp(longs), short: grp(shorts) }, calculatedAt: await lastPass(),
+    groups: { long_all: grp(longs), short: grp(shorts) }, calculatedAt: await lastPass(),
   };
 }
