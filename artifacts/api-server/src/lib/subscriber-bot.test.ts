@@ -68,6 +68,52 @@ test("owner presses the button in Telegram → decided, message edited; a strang
   assert.match(sentTo("111")[0]!, /активирована/);
 });
 
+test("Telegram approval uses the selected term from now and rejects a stale approval button", async () => {
+  const s = await add("111");
+  await pool.query("UPDATE subscribers SET subscribed_until = now() + interval '2 months' WHERE id = $1", [s.id]);
+  const click = (updateId: number) => handleUpdate({
+    update_id: updateId,
+    callback_query: {
+      id: `q${updateId}`, data: `sub_approve:${s.id}:3`, from: { id: 999 },
+      message: { message_id: 10, chat: { id: 999 } },
+    },
+  });
+
+  await click(20);
+  const approvedUntil = new Date((await pool.query(
+    "SELECT subscribed_until FROM subscribers WHERE id = $1", [s.id],
+  )).rows[0].subscribed_until);
+  const initialDuration = approvedUntil.getTime() - Date.now();
+  assert.ok(initialDuration > 88 * 86_400_000 && initialDuration < 93 * 86_400_000, String(approvedUntil));
+
+  await click(21);
+  const afterStaleClick = new Date((await pool.query(
+    "SELECT subscribed_until FROM subscribers WHERE id = $1", [s.id],
+  )).rows[0].subscribed_until);
+  assert.equal(afterStaleClick.getTime(), approvedUntil.getTime());
+  assert.match(calls.filter((c) => c.method === "answerCallbackQuery").at(-1)!.body.text, /срок не изменён/);
+});
+
+test("Telegram renewal buttons explicitly add one or three calendar months to the remaining term", async () => {
+  const s = await add("111", "approved");
+  await pool.query("UPDATE subscribers SET subscribed_until = now() + interval '2 months' WHERE id = $1", [s.id]);
+  const before = new Date((await pool.query(
+    "SELECT subscribed_until FROM subscribers WHERE id = $1", [s.id],
+  )).rows[0].subscribed_until);
+  await handleUpdate({
+    update_id: 22,
+    callback_query: {
+      id: "q22", data: `sub_extend:${s.id}:3`, from: { id: 999 },
+      message: { message_id: 11, chat: { id: 999 } },
+    },
+  });
+  const after = new Date((await pool.query(
+    "SELECT subscribed_until FROM subscribers WHERE id = $1", [s.id],
+  )).rows[0].subscribed_until);
+  const added = after.getTime() - before.getTime();
+  assert.ok(added > 88 * 86_400_000 && added < 93 * 86_400_000, String(added));
+});
+
 test("/start answers with the Chat ID; /status with the subscription", async () => {
   await handleUpdate({ update_id: 3, message: { chat: { id: 444, type: "private" }, from: { id: 444 }, text: "/start" } });
   assert.match(sentTo("444")[0]!, /Ваш Chat ID: 444/);
@@ -133,5 +179,6 @@ test("owner 2026-11-09: the subscriber presses «Продлить доступ �
   assert.equal(owner.length, 1);
   assert.match(owner[0]!.body.text, /просит продлить доступ/);
   assert.equal(owner[0]!.body.reply_markup.inline_keyboard[0][1].text, "🔄 +3 месяца");
+  assert.equal(owner[0]!.body.reply_markup.inline_keyboard[0][1].callback_data, `sub_extend:${s.id}:3`);
   assert.match(sentTo("111").at(-1)!, /Запрос отправлен Люси/);
 });

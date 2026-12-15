@@ -24,6 +24,25 @@ const ownerChat = () => process.env.TELEGRAM_CHAT_ID?.trim() || "";
 export const isOwnerRow = (r: Record<string, any> | null | undefined) =>
   Boolean(r?.clerk_user_id) && r!.clerk_user_id === process.env.JOURNAL_OWNER_USER_ID;
 const TZ = "Europe/Samara";
+const samaraParts = (date: Date) => Object.fromEntries(
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]),
+) as Record<"year" | "month" | "day" | "hour" | "minute" | "second", number>;
+
+/** Add calendar months in Samara time, preserving the day when possible and clamping at month end. */
+function addMonthsInSamara(from: Date, months: number): Date {
+  const parts = samaraParts(from);
+  const monthIndex = parts.month - 1 + months;
+  const year = parts.year + Math.floor(monthIndex / 12);
+  const month = ((monthIndex % 12) + 12) % 12;
+  const day = Math.min(parts.day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+  const wallTime = Date.UTC(year, month, day, parts.hour, parts.minute, parts.second, from.getUTCMilliseconds());
+  const projected = samaraParts(new Date(wallTime));
+  const offset = Date.UTC(projected.year, projected.month - 1, projected.day, projected.hour, projected.minute, projected.second) - wallTime;
+  return new Date(wallTime - offset);
+}
 
 export const dateText = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: TZ }) : "без даты окончания";
@@ -77,7 +96,7 @@ export const OWNER_REQUEST_KEYBOARD = (id: number): Keyboard => [
   [{ text: "❌ Отклонить", callback_data: `sub_reject:${id}` }],
 ];
 const OWNER_EXPIRED_KEYBOARD = (id: number): Keyboard => [
-  [{ text: "🔄 +1 месяц", callback_data: `sub_approve:${id}:1` }, { text: "🔄 +3 месяца", callback_data: `sub_approve:${id}:3` }],
+  [{ text: "🔄 +1 месяц", callback_data: `sub_extend:${id}:1` }, { text: "🔄 +3 месяца", callback_data: `sub_extend:${id}:3` }],
   [{ text: "🚫 Заблокировать", callback_data: `sub_block:${id}` }],
 ];
 const RENEW_KEYBOARD = (id: number): Keyboard => [[{ text: "✍️ Продлить доступ — написать Люси", callback_data: `sub_renew_req:${id}` }]];
@@ -114,20 +133,22 @@ export async function botUsername(): Promise<string | null> {
 export type Decision = "approve" | "reject" | "block" | "unblock";
 
 /**
- * approve: a month from now, or a month added to what is left of an active
- * subscription (renewal); reject / block stop trading; unblock gives the
- * subscription back (a month from now if it had ended). The subscriber is told.
+ * approve: a month from now; renewals add the chosen months to what is left of
+ * an active subscription. Reject / block stop trading; unblock restores it.
  */
-export type Term = { months?: number; until?: Date };
+export type Term = { months?: number; until?: Date; fromNow?: boolean; pendingOnly?: boolean };
 export async function decide(id: number, decision: Decision, by: string, term: Term = {}): Promise<{ row: SubRow; text: string } | null> {
   const cur = (await pool.query("SELECT * FROM subscribers WHERE id = $1", [id])).rows[0] as SubRow | undefined;
   if (!cur) return null;
+  if (term.pendingOnly && cur.status !== "pending") return null;
   const now = new Date();
   const active = cur.status === "approved" && (!cur.subscribed_until || new Date(cur.subscribed_until) > now);
-  const base = cur.status === "approved" && cur.subscribed_until && new Date(cur.subscribed_until) > now ? new Date(cur.subscribed_until) : now;
-  // Owner 2026-11-09: a chosen date is the end itself; N months are added to what is left (renewal).
+  const base = !term.fromNow && cur.status === "approved" && cur.subscribed_until && new Date(cur.subscribed_until) > now
+    ? new Date(cur.subscribed_until)
+    : now;
+  // Owner 2026-11-09: a chosen date is the end itself; explicit renewals add N months to what is left.
   const months = term.months && Number.isInteger(term.months) && term.months > 0 && term.months <= 24 ? term.months : 1;
-  const plusMonth = new Date(base); plusMonth.setMonth(plusMonth.getMonth() + months);
+  const plusMonth = addMonthsInSamara(base, months);
   const chosen = term.until && term.until.getTime() > now.getTime() ? term.until : null;
   let row: SubRow;
   if (decision === "approve" || decision === "unblock") {
@@ -205,15 +226,35 @@ export async function handleUpdate(u: any): Promise<void> {
       await send(chatId, TEXT.renewRequested);
       return;
     }
-    const m = /^sub_(approve|reject|block):(\d+)(?::(\d+))?$/.exec(data);
+    const m = /^sub_(approve|extend|reject|block):(\d+)(?::(\d+))?$/.exec(data);
     if (!m) { await tg("answerCallbackQuery", { callback_query_id: cq.id }); return; }
     // Only the owner's chat gets these buttons, and only it may press them.
     if (!ownerChat() || (chatId !== ownerChat() && String(cq.from?.id) !== ownerChat())) {
       await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "⛔ Только владелец может это сделать" });
       return;
     }
-    const out = await decide(Number(m[2]), m[1] as Decision, `telegram:${cq.from?.id ?? "owner"}`, m[3] ? { months: Number(m[3]) } : {});
-    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: out ? out.text : "Не найден" });
+    const action = m[1];
+    const buttonText = (cq.message?.reply_markup?.inline_keyboard ?? [])
+      .flat()
+      .find((button: any) => String(button.callback_data ?? "") === data)?.text;
+    const legacyRenewal = action === "approve" && String(buttonText ?? "").startsWith("🔄 +");
+    const isRenewal = action === "extend" || legacyRenewal;
+    const decision = action === "extend" ? "approve" : action as Decision;
+    const term: Term = isRenewal
+      ? { months: m[3] ? Number(m[3]) : 1 }
+      : action === "approve"
+        ? { months: m[3] ? Number(m[3]) : 1, fromNow: true, pendingOnly: true }
+        : m[3] ? { months: Number(m[3]) } : {};
+    const out = await decide(Number(m[2]), decision, `telegram:${cq.from?.id ?? "owner"}`, term);
+    if (!out) {
+      const exists = await pool.query("SELECT 1 FROM subscribers WHERE id = $1", [Number(m[2])]);
+      await tg("answerCallbackQuery", {
+        callback_query_id: cq.id,
+        text: exists.rowCount ? "Заявка уже обработана — срок не изменён" : "Не найдено",
+      });
+      return;
+    }
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: out.text });
     if (out && cq.message) await tg("editMessageText", { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text: TEXT.ownerDecided(out.row, out.text) });
     return;
   }
