@@ -177,6 +177,17 @@ function notifyOwner(row: Row, lines: (string | null | undefined | false)[]) {
     }
   })();
 }
+async function notifySubscriber(row: Row, lines: (string | null | undefined | false)[], req: Request): Promise<boolean> {
+  if (isOwnerRow(row)) return true;
+  const chatId = row.telegram_chat_id as string | null | undefined;
+  if (!chatId) {
+    req.log.warn({ subscriberId: row.id }, "subscriber cabinet notification skipped: Telegram is not linked");
+    return false;
+  }
+  const sent = await sendTelegram(chatId, lines.filter(Boolean).join("\n"));
+  if (!sent) req.log.warn({ subscriberId: row.id }, "subscriber cabinet notification was not accepted by Telegram");
+  return sent;
+}
 function sizeText(row: Row) {
   const unit = subscriberAccount(row) === "real" ? "USDT" : "VST";
   const size = row.allocation_mode === "amount" ? `${Number(row.allocation_value)} ${unit}` : `${Number(row.allocation_value)}% от баланса`;
@@ -435,6 +446,10 @@ router.post("/me/api-key", async (req, res) => {
   const vst = (balance as { balance?: { balance?: string; equity?: string } } | null)?.balance;
   notifyOwner(row, [`Ключ BingX сохранён (••••${apiKey.slice(-4)}).`,
     `Демо-счёт: ключ подходит. Реальный счёт: ${realOk ? "ключ подходит" : "ключ НЕ принят"}.`]);
+  await notifySubscriber(row, [
+    `✅ Ключ BingX сохранён и проверен (••••${apiKey.slice(-4)}).`,
+    `VST: ключ подходит. REAL: ${realOk ? "ключ подходит" : "ключ не подтверждён"}.`,
+  ], req);
   res.json({ verified: true, balanceVst: vst?.balance ?? vst?.equity ?? null, balanceReal, realVerified: realOk });
 });
 
@@ -452,6 +467,7 @@ router.delete("/me/api-key", async (req, res) => {
     [row.id],
   );
   notifyOwner(row, ["Ключ BingX удалён. Торговля остановлена."]);
+  await notifySubscriber(row, ["🔐 Ключ BingX удалён. Торговля остановлена."], req);
   res.json({ removed: true });
 });
 
@@ -516,6 +532,10 @@ router.post("/me/strategy", async (req, res) => {
     await savePatternSizes(sizeScope(row.id as number), choice.strategy === "patterns" ? ps.sizes : {});
     const sizesText = choice.strategy === "patterns" ? describePatternSizes(ps.sizes) : "";
     notifyOwner(row, [`Стратегия изменена: ${resolved ? describeTradingStrategy(resolved) : choice.strategy}.${sizesText ? ` Размеры: ${sizesText}.` : ""}`]);
+    await notifySubscriber(row, [
+      `⚙️ Стратегия изменена: ${resolved ? describeTradingStrategy(resolved) : choice.strategy}.`,
+      sizesText ? `Размеры: ${sizesText}.` : null,
+    ], req);
   }
   res.json({ ...choice, patternSizes: choice.strategy === "patterns" ? ps.sizes : {} });
 });
@@ -525,6 +545,10 @@ router.post("/me/telegram", async (req, res) => {
   const row = await subscriberFor(req);
   const raw = String(req.body?.chatId ?? "").trim();
   if (raw === "") {
+    if (row.telegram_chat_id) {
+      const sent = await sendTelegram(row.telegram_chat_id as string, "🔕 Telegram-уведомления кабинета отключены.");
+      if (!sent) req.log.warn({ subscriberId: row.id }, "subscriber Telegram unlink notice was not accepted");
+    }
     await pool.query("UPDATE subscribers SET telegram_chat_id = NULL, telegram_username = NULL, updated_at = now() WHERE id = $1", [row.id]);
     return res.json({ telegramChatId: null });
   }
@@ -537,6 +561,19 @@ router.post("/me/telegram", async (req, res) => {
     await pool.query("UPDATE subscribers SET telegram_chat_id = NULL WHERE id = $1", [row.id]);
     const name = await botUsername();
     return refuse(res, 422, "chat_unreachable", `Бот не может вам написать. Откройте ${name ? `@${name}` : "бота"} в Telegram, нажмите /start и сохраните Chat ID снова`);
+  }
+  if (updated.trading_enabled) {
+    const account = subscriberAccount(updated);
+    const sources = String(updated.trade_sources ?? "cab").split(",").filter(Boolean)
+      .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
+    const strategy = subscriberTradingStrategy(updated);
+    const sent = await sendTelegram(raw, [
+      "📋 Текущее состояние торговли:",
+      `Режим: ${account === "real" ? "REAL" : "VST"} · запущена.`,
+      `Источники: ${sources || "—"}.`,
+      `Стратегия CAB: ${strategy ? describeTradingStrategy(strategy) : "—"}.`,
+    ].join("\n"));
+    if (!sent) req.log.warn({ subscriberId: row.id }, "subscriber trading status was not accepted by Telegram");
   }
   res.json({ telegramChatId: raw });
 });
@@ -561,6 +598,7 @@ router.post("/me/nihilist-sides", async (req, res) => {
   const settings = await saveNihilistSideSettings(key, req.body);
   if (previous.sides !== settings.sides || previous.longStrategy !== settings.longStrategy || previous.shortStrategy !== settings.shortStrategy) {
     notifyOwner(row, [`Nihilyst Crypto Trading: ${describeNihilistSettings(settings)}`]);
+    await notifySubscriber(row, [`⚙️ Nihilyst Crypto Trading:\n${describeNihilistSettings(settings)}`], req);
   }
   res.json({ settings });
 });
@@ -577,7 +615,9 @@ router.post("/me/sources", async (req, res) => {
   const overLimit = await sizeLimitRefusal(row, String(row.allocation_mode ?? "percent"), Number(row.allocation_value ?? 1), value.split(","));
   if (overLimit) return refuse(res, 422, "size_limit", overLimit);
   await pool.query("UPDATE subscribers SET trade_sources = $2, version = version + 1, updated_at = now() WHERE id = $1", [row.id, value]);
-  notifyOwner(row, [`Сигналы для торговли: ${value.split(",").map((s) => (s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист")).join(" + ")}.`]);
+  const sourceText = value.split(",").map((s) => (s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист")).join(" + ");
+  notifyOwner(row, [`Сигналы для торговли: ${sourceText}.`]);
+  await notifySubscriber(row, [`📡 Источники сигналов изменены: ${sourceText}.`], req);
   res.json({ chosen: value.split(",") });
 });
 
@@ -594,7 +634,11 @@ router.post("/me/btcmm-settings", async (req, res) => {
   const previous = await getBtcMm(`sub-${row.id}`);
   const out = await saveBtcMm(`sub-${row.id}`, req.body);
   if (!out.ok) return refuse(res, 422, out.code, "Проверьте значения: плечо 1–125, процент 0,1–100, сумма и запас больше 0");
-  if (JSON.stringify(previous) !== JSON.stringify(out.settings)) notifyOwner(row, [`Bitcoin Margin Master:\n${describeBtcMm(out.settings)}`]);
+  if (JSON.stringify(previous) !== JSON.stringify(out.settings)) {
+    const description = describeBtcMm(out.settings);
+    notifyOwner(row, [`Bitcoin Margin Master:\n${description}`]);
+    await notifySubscriber(row, [`⚙️ Bitcoin Margin Master:\n${description}`], req);
+  }
   res.json({ settings: out.settings });
 });
 
@@ -630,6 +674,8 @@ router.post("/me/position-settings", async (req, res) => {
   );
   notifyOwner(row, [`Размер сделки изменён: ${sizeText({ ...row, allocation_mode: profile.allocation.mode,
     allocation_value: profile.allocation.value, leverage: profile.leverage, margin_mode: profile.marginMode } as Row)}.`]);
+  await notifySubscriber(row, [`⚙️ Настройки позиции изменены: ${sizeText({ ...row, allocation_mode: profile.allocation.mode,
+    allocation_value: profile.allocation.value, leverage: profile.leverage, margin_mode: profile.marginMode } as Row)}.`], req);
   res.json({
     positionSettings: {
       allocationMode: profile.allocation.mode, allocationValue: profile.allocation.value,
@@ -669,6 +715,10 @@ router.post("/me/account", async (req, res) => {
     [row.id, account, realVerified]);
   notifyOwner(row, [`Счёт переключён: ${ACCOUNT_NAME(subscriberAccount(row))} → ${ACCOUNT_NAME(account)}.`,
     "Торговля начнётся после «Старт»."]);
+  await notifySubscriber(row, [
+    `💳 Счёт переключён: ${ACCOUNT_NAME(subscriberAccount(row))} → ${ACCOUNT_NAME(account)}.`,
+    "Торговля начнётся после нажатия «Старт».",
+  ], req);
   res.json({ account });
 });
 
@@ -694,6 +744,18 @@ router.post("/me/trading", async (req, res) => {
       "UPDATE subscribers SET trading_enabled = true, trading_started_at = now(), updated_at = now() WHERE id = $1",
       [row.id],
     );
+    if (!row.trading_enabled) {
+      const account = subscriberAccount(row);
+      const sources = String(row.trade_sources ?? "cab").split(",").filter(Boolean)
+        .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
+      const strategy = subscriberTradingStrategy(row);
+      await notifySubscriber(row, [
+        `▶️ Запрос на запуск принят · ${account === "real" ? "REAL" : "VST"}.`,
+        `Источники: ${sources || "—"}.`,
+        `Стратегия CAB: ${strategy ? describeTradingStrategy(strategy) : "—"}.`,
+        "Бот пришлёт отдельное сообщение, когда торговый поток действительно запустится или если запуск завершится ошибкой.",
+      ], req);
+    }
   } else {
     const account = subscriberAccount(row);
     // Announced here (always, at once); the worker sees this state and does not repeat it.
@@ -706,6 +768,13 @@ router.post("/me/trading", async (req, res) => {
       const open = await openPositionsAnywhere(row.id);
       notifyOwner(row, [`BingX ${account === "real" ? "REAL" : "VST"} · Нажат «Стоп»: торговля на ${account === "real" ? "РЕАЛЬНОМ счёте" : "демо-счёте"} остановлена.`,
         open ? `Новые сделки не открываются; открытые (${open}) бот доведёт до закрытия.` : "Открытых сделок нет."]);
+      const delivered = await notifySubscriber(row, [
+        `⏹ Торговля остановлена · ${account === "real" ? "REAL" : "VST"}.`,
+        open ? `Новые сделки не открываются; открытые позиции (${open}) бот продолжит сопровождать.` : "Открытых позиций нет.",
+      ], req);
+      if (delivered) {
+        await pool.query("UPDATE subscribers SET trading_notice = $2 WHERE id = $1", [row.id, `${account}:off:complete`]);
+      }
     }
   }
   res.json({ tradingEnabled: enable });
@@ -776,6 +845,9 @@ router.post("/journal/subscribers/:id/real", requireJournalSession, requireJourn
   if (!result.rowCount) return refuse(res, 404, "not_found", "Подписчик не найден");
   notifyOwner(result.rows[0] as Row, [allowed ? "Владелец разрешил реальный счёт."
     : "Владелец закрыл реальный счёт: новые реальные сделки не открываются, открытые доводятся до закрытия."]);
+  await notifySubscriber(result.rows[0] as Row, [allowed
+    ? "✅ Владелец разрешил торговлю на REAL-счёте."
+    : "⛔ Владелец отключил новые входы на REAL-счёте. Открытые позиции продолжают сопровождаться."], req);
   res.json({ subscriber: publicView(result.rows[0] as Row) });
 });
 
@@ -811,7 +883,7 @@ router.post("/journal/subscribers/:id/sources", requireJournalSession, requireJo
   const updated = await pool.query(
     `UPDATE subscribers SET trade_sources = $2, version = version + 1, updated_at = now()
      WHERE id = $1 AND status IN ('pending', 'approved')
-     RETURNING id, trade_sources`,
+     RETURNING *`,
     [params.data.id, value],
   );
   if (!updated.rowCount) {
@@ -821,6 +893,9 @@ router.post("/journal/subscribers/:id/sources", requireJournalSession, requireJo
   }
 
   const row = updated.rows[0] as { id: number; trade_sources: string };
+  const sourceText = String(row.trade_sources).split(",").filter(Boolean)
+    .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
+  await notifySubscriber(row as Row, [`📡 Владелец обновил доступные источники торговли: ${sourceText || "нет"}.`], req);
   res.json(SetSubscriberSourcesResponse.parse({
     id: Number(row.id),
     tradeSources: String(row.trade_sources).split(",").filter(Boolean),

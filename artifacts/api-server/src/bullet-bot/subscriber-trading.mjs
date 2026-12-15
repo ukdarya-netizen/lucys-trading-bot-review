@@ -202,27 +202,53 @@ export function createSubscriberTradingManager({
    * restart): it never opens new trades and does not report the cabinet
    * status, but keeps stops, takes and CAB closes until the account is flat.
    */
-  // Owner 2026-10-28: the owner's Telegram chat is told when a cabinet's
-  // trading really starts / stops / fails, and on which account. Each state
-  // is announced once (stored), so restarts and deploys do not repeat it.
-  const announced = new Map(); // id -> state
+  // The owner and the linked subscriber are told when trading starts, stops
+  // or fails. Older trading_notice values mean the owner was already told;
+  // send that state to the subscriber once after this upgrade.
+  const announced = new Map(); // id -> completed state
+  const deliveredTo = new Map(); // id:state -> recipients sent in this process
   async function announce(sub, account, state, lines) {
     const key = `${account}:${state}`;
-    // The cabinet API records what it already announced (e.g. "Стоп").
-    if (sub.trading_notice === key || announced.get(sub.id) === key) return;
-    announced.set(sub.id, key);
-    try {
-      await ownerPool.query("UPDATE subscribers SET trading_notice = $2 WHERE id = $1", [sub.id, key]);
-    } catch {}
-    const token = configuration.TELEGRAM_BOT_TOKEN, chatId = configuration.TELEGRAM_CHAT_ID;
-    if (!token || !chatId) return;
-    const head = `${subscriberTelegramLabel(sub)}\nBingX ${account === "real" ? "REAL" : "VST"} · `;
-    try {
-      validateTelegramCredentials(token, chatId);
-      await postTelegramMessage({ token, chatId, text: head + lines.join("\n"), fetcher: fetchImpl });
-    } catch (error) {
-      log(`Subscriber ${sub.id} trading notice failed: ${redactTelegramError(error)}`);
+    const complete = `${key}:complete`;
+    if (sub.trading_notice === complete || announced.get(sub.id) === complete) return;
+
+    // Before this change the raw state key meant the owner had been notified.
+    // Do not duplicate that message; deliver the missed state to the subscriber.
+    const legacyOwnerSent = sub.trading_notice === key;
+    const token = configuration.TELEGRAM_BOT_TOKEN;
+    const ownerChat = configuration.TELEGRAM_CHAT_ID;
+    const subscriberChat = sub.telegram_chat_id ? String(sub.telegram_chat_id) : "";
+    const recipients = new Map();
+    if (!legacyOwnerSent && ownerChat) recipients.set(String(ownerChat), subscriberTelegramLabel(sub));
+    if (subscriberChat) recipients.set(subscriberChat, "");
+
+    if (!token) return;
+    const recipientKey = `${sub.id}:${key}`;
+    const sent = deliveredTo.get(recipientKey) ?? new Set();
+    let failed = false;
+    const accountHead = `BingX ${account === "real" ? "REAL" : "VST"} · `;
+    for (const [chatId, label] of recipients) {
+      if (sent.has(chatId)) continue;
+      const head = label ? `${label}\n${accountHead}` : accountHead;
+      try {
+        validateTelegramCredentials(token, chatId);
+        await postTelegramMessage({ token, chatId, text: head + lines.join("\n"), fetcher: fetchImpl });
+        sent.add(chatId);
+      } catch (error) {
+        failed = true;
+        log(`Subscriber ${sub.id} trading notice failed (${chatId === subscriberChat ? "subscriber" : "owner"}): ${redactTelegramError(error)}`);
+      }
     }
+    deliveredTo.set(recipientKey, sent);
+    if (failed) return;
+    announced.set(sub.id, complete);
+    sub.trading_notice = complete;
+    try {
+      await ownerPool.query("UPDATE subscribers SET trading_notice = $2 WHERE id = $1", [sub.id, complete]);
+    } catch {
+      log(`Subscriber ${sub.id} trading notice acknowledgement failed`);
+    }
+    deliveredTo.delete(recipientKey);
   }
   function startedLines(sub, account) {
     let profile = null;
@@ -285,7 +311,7 @@ export function createSubscriberTradingManager({
       id, key, account, draining, version: sub.version, pool, store,
       tradingEnabled: !draining && Boolean(sub.trading_enabled),
       feedCursor: new Date(sub.trading_started_at ?? clock()), lastResult: null, lastReportAt: 0,
-      timers: [], scheduler: null,
+      timers: [], scheduler: null, telegramNotifier: null,
     };
     const worker = createVstWorker({
       store,
@@ -348,19 +374,22 @@ export function createSubscriberTradingManager({
     every(TAKE_WATCH_MS, async () => {
       if ((await worker.observeFullTakePrices()) > 0) runner.scheduler.wakeVst?.();
     });
-    // Owner 2026-10-28: every cabinet trade (open / close / not opened) goes to
-    // the owner's Telegram chat, the same messages as the main bot's, with
-    // the cabinet's name in front. Events older than an hour (before this
-    // feature or a long outage) are acknowledged silently, not replayed.
-    const token = configuration.TELEGRAM_BOT_TOKEN, chatId = configuration.TELEGRAM_CHAT_ID;
-    if (token && chatId) {
+    // Cabinet trade outcomes go to both the owner and the linked subscriber.
+    // Events older than an hour are acknowledged silently, not replayed.
+    const token = configuration.TELEGRAM_BOT_TOKEN;
+    const ownerChatId = configuration.TELEGRAM_CHAT_ID ? String(configuration.TELEGRAM_CHAT_ID) : "";
+    const subscriberChatId = sub.telegram_chat_id ? String(sub.telegram_chat_id) : "";
+    const chatIds = [...new Set([ownerChatId, subscriberChatId].filter(Boolean))];
+    if (token && chatIds.length) {
       try {
         await pool.query(
           `UPDATE vst_events SET telegram_sent_at = now()
            WHERE telegram_sent_at IS NULL AND created_at < now() - interval '1 hour'`);
-        const notifier = createVstTelegramNotifier({ pool, token, chatId,
-          label: subscriberTelegramLabel(sub), realAccount: account === "real",
+        const notifier = createVstTelegramNotifier({ pool, token, chatId: ownerChatId,
+          chatIds: subscriberChatId ? [subscriberChatId] : [],
+          label: ownerChatId ? subscriberTelegramLabel(sub) : "", realAccount: account === "real",
           lockId: (account === "real" ? REAL_TELEGRAM_LOCK_BASE : TELEGRAM_LOCK_BASE) + id });
+        runner.telegramNotifier = notifier;
         every(TELEGRAM_MS, () => notifier.tick());
       } catch (error) {
         log(`Subscriber ${id} Telegram notifications unavailable: ${error instanceof Error ? error.message : "error"}`);
@@ -419,6 +448,11 @@ export function createSubscriberTradingManager({
           await stopRunner(key, "not_eligible");
           continue;
         }
+        try {
+          runner.telegramNotifier?.setChatIds?.(sub.telegram_chat_id ? [String(sub.telegram_chat_id)] : []);
+        } catch {
+          log(`Subscriber ${sub.id} Telegram recipient update failed`);
+        }
         if (runner.account !== subscriberAccount(sub) || runner.draining) {
           // The other account (or a drain): no new trades; stop once flat.
           if (runner.tradingEnabled) {
@@ -448,6 +482,10 @@ export function createSubscriberTradingManager({
             "Торговля остановлена. Новые сделки не открываются; открытые бот доведёт до закрытия."]);
         }
         runner.tradingEnabled = Boolean(sub.trading_enabled);
+        if (runner.tradingEnabled && sub.trading_enabled &&
+            sub.trading_notice !== `${runner.account}:on:complete`) {
+          await announce(sub, runner.account, "on", startedLines(sub, runner.account));
+        }
         if (!runner.tradingEnabled && (await openPositionCount(runner)) === 0) {
           await stopRunner(key, "stopped_by_subscriber");
         }

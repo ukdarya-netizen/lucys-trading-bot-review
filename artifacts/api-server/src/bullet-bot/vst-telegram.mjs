@@ -822,13 +822,21 @@ export function isUserFacingVstEvent(row) {
  * "Кабинет · Дарья · BingX VST · SOLUSDT", so the owner sees whose test
  * account traded. `lockId` separates the delivery lock of each ledger.
  */
-export function createVstTelegramNotifier({ pool, token, chatId, fetcher = fetch, label = "",
+export function createVstTelegramNotifier({ pool, token, chatId, chatIds = [], fetcher = fetch, label = "",
   lockId = LOCK_ID, realAccount = false }) {
   if (!pool || typeof pool.connect !== "function") throw new Error("Telegram notifier needs a DB pool");
-  validateTelegramCredentials(token, chatId);
+  let recipients = [...new Set([chatId, ...chatIds].filter(Boolean).map(String))];
+  if (!recipients.length) throw new Error("Telegram notifier needs at least one chat");
+  for (const recipient of recipients) validateTelegramCredentials(token, recipient);
   const retryAfterByEvent = new Map();
   const postedAtByKey = new Map();
+  const deliveredToByEvent = new Map();
   return {
+    setChatIds(nextChatIds = []) {
+      recipients = [...new Set([chatId, ...nextChatIds].filter(Boolean).map(String))];
+      if (!recipients.length) throw new Error("Telegram notifier needs at least one chat");
+      for (const recipient of recipients) validateTelegramCredentials(token, recipient);
+    },
     async tick() {
       let client;
       try {
@@ -926,11 +934,19 @@ export function createVstTelegramNotifier({ pool, token, chatId, fetcher = fetch
             if (!message) throw new Error("Unrecognized VST Telegram event");
             // A trade on the real account must never read as a demo one.
             if (realAccount) message = toRealAccountText(message);
-            if (label) message = `${label} · ${message}`;
-            await postTelegramMessage({ token, chatId, text: message, fetcher });
+            const deliveredTo = deliveredToByEvent.get(eventId) ?? new Set();
+            deliveredToByEvent.set(eventId, deliveredTo);
+            for (const recipient of recipients) {
+              if (deliveredTo.has(recipient)) continue;
+              const recipientMessage = label && recipient === String(chatId) ? `${label} · ${message}` : message;
+              await postTelegramMessage({ token, chatId: recipient, text: recipientMessage, fetcher });
+              deliveredTo.add(recipient);
+            }
           } catch (error) {
             // This event remains unsent and may be retried after its cooldown;
             // continue so a bad Telegram response cannot block later events.
+            // Successful recipient sends stay recorded so a transient failure
+            // only retries the missing chat while this process remains alive.
             retryAfterByEvent.set(eventId, Date.now() + 60_000);
             firstEventError ??= error;
             continue;
@@ -949,6 +965,7 @@ export function createVstTelegramNotifier({ pool, token, chatId, fetcher = fetch
             throw error;
           }
           retryAfterByEvent.delete(eventId);
+          deliveredToByEvent.delete(eventId);
           postedAtByKey.set(repeatKey, Date.now());
           // Keep the existing delivery pace: at most one accepted message
           // per tick, even when a backlog has built up.

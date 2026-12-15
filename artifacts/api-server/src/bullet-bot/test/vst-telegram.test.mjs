@@ -621,6 +621,49 @@ test("acknowledges only after Telegram accepts; failed sends remain retryable", 
   assert.deepEqual(select.args, [[]]);
 });
 
+test("subscriber trade outcomes are delivered to both owner and linked subscriber", async () => {
+  const calls = [];
+  const chats = [];
+  const row = {
+    id: "subscriber-open-1",
+    kind: "vst_entry_verified",
+    detail: { fillPrice: 42 },
+    body: { symbol: "BTCUSDT" },
+    request: { operation: "entry" },
+    outcome: { verified: true },
+    source_signal_id: null,
+    created_at: new Date("2026-09-27T08:00:00Z"),
+  };
+  const pool = {
+    async connect() {
+      return {
+        async query(sql, args) {
+          calls.push({ sql, args });
+          if (sql.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+          if (sql.includes("pg_advisory_unlock")) return { rows: [{ released: true }] };
+          if (sql.includes("FROM vst_events e")) return { rows: [row] };
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+  const notifier = createVstTelegramNotifier({
+    pool, token: "123:TEST_TOKEN", chatId: "-101", chatIds: ["-202"],
+    label: "Кабинет · test",
+    fetcher: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      chats.push({ chatId: body.chat_id, text: body.text });
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  await notifier.tick();
+  assert.deepEqual(chats.map((item) => item.chatId), ["-101", "-202"]);
+  assert.match(chats[0].text, /^Кабинет · test/);
+  assert.doesNotMatch(chats[1].text, /^Кабинет · test/);
+  assert.equal(calls.some((call) => call.sql?.includes("SET telegram_sent_at")), true);
+});
+
 test("Telegram acknowledges top-up bookkeeping without sending it", async () => {
   const calls = [];
   const sentMessages = [];

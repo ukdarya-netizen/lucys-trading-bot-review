@@ -106,3 +106,31 @@ test("account switch keeps managing the old account until flat; restart drains a
   assert.ok(logs.some((l) => /REAL trading worker stopped \(account_flat\)/.test(l)), logs.join("\n"));
   await restarted.stop();
 });
+
+test("an existing owner-only start notice is delivered once to the linked subscriber", {
+  skip: !canMock && "needs --experimental-test-module-mocks",
+}, async () => {
+  const sub = { row: {
+    id: 17, status: "approved", strategy: "take5", api_key_encrypted: "k", api_secret_encrypted: "s",
+    api_key_verified_at: new Date(), trading_enabled: true, trading_account: "vst",
+    version: 1, leverage: 10, margin_mode: "ISOLATED", allocation_mode: "amount",
+    allocation_value: 10, telegram_chat_id: "-17", trading_notice: "vst:on",
+  } };
+  const sent = [];
+  const fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    sent.push({ chatId: body.chat_id, text: body.text });
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const manager = createSubscriberTradingManager({
+    ownerPool: ownerPool(sub), log: () => {}, fetchImpl,
+    configuration: { BULLET_VST_STOP_BUFFER_RATE: "0.003", TELEGRAM_BOT_TOKEN: "1:abc", TELEGRAM_CHAT_ID: "-5" },
+  });
+  await manager.reconcileNow();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chatId, "-17");
+  assert.match(sent[0].text, /Торговля на демо-счёте запущена/);
+  await manager.reconcileNow();
+  assert.equal(sent.length, 1, "the catch-up message is sent only once");
+  await manager.stop();
+});

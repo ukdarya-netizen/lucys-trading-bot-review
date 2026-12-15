@@ -182,7 +182,8 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
       const chat = r.rows[0]?.telegram_chat_id ?? null;
       if (!chat) return;
       const { send } = await import("../lib/subscriber-bot");
-      await send(chat, text);
+      const sent = await send(chat, text);
+      if (!sent) log("executor: subscriber Telegram notice was not accepted", { subscriberId: a.subscriberId });
     },
     sourceSyncStatus: (source) => syncState[source],
     log,

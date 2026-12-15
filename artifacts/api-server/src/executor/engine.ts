@@ -137,7 +137,13 @@ export function createExecutor(deps: {
   const SRC: Record<string, string> = { cab: "CAB", nihilist: "Нигилист", btc: "Bitcoin MM" };
   const head = (rt: Runtime, t: { symbol: string; source?: string }) =>
     `${t.source ? `${SRC[t.source] ?? t.source} · ` : ""}${t.symbol.replace(/-?USDT$/, "")} · ${rt.acct.label}`;
-  const say = (text: string) => deps.send(text).catch(() => undefined);
+  const say = async (rt: Runtime, text: string) => {
+    const sends: Promise<unknown>[] = [deps.send(text).catch(() => undefined)];
+    if (rt.acct.subscriberId !== null && deps.notifyAccount) {
+      sends.push(deps.notifyAccount(rt.acct, text).catch((error) => log("executor: subscriber Telegram notice failed", error)));
+    }
+    await Promise.all(sends);
+  };
   async function reportReconcileIssues(rt: Runtime, issues: ReconcileIssue[]): Promise<void> {
     const accountId = rt.acct.id;
     const hasIssues = issues.length > 0;
@@ -226,12 +232,12 @@ export function createExecutor(deps: {
   async function skip(rt: Runtime, t: Trade, reason: string, notify = true, detail = ""): Promise<void> {
     await updateTrade(t.id, { status: "skipped", reason });
     await event(rt.acct.id, t, "skipped", { reason, detail });
-    if (notify) await say(`${head(rt, t)}\nПозиция не открыта.\nПричина: ${REASON_TEXT[reason] ?? reason}${detail ? ` (${detail})` : ""}`);
+    if (notify) await say(rt, `${head(rt, t)}\nПозиция не открыта.\nПричина: ${REASON_TEXT[reason] ?? reason}${detail ? ` (${detail})` : ""}`);
   }
   async function fail(rt: Runtime, t: Trade, reason: string, detail = ""): Promise<void> {
     await updateTrade(t.id, { status: "failed", reason });
     await event(rt.acct.id, t, "failed", { reason, detail });
-    await say(`${head(rt, t)}\nПозиция не открыта.\nПричина: ${REASON_TEXT[reason] ?? reason}${detail ? ` (${detail})` : ""}`);
+    await say(rt, `${head(rt, t)}\nПозиция не открыта.\nПричина: ${REASON_TEXT[reason] ?? reason}${detail ? ` (${detail})` : ""}`);
   }
 
   /**
@@ -248,10 +254,7 @@ export function createExecutor(deps: {
     await skip(rt, t, "size_limit", false, `позиция ≈ ${Math.round(b.position)} ${asset}, лимит ${b.limit} ${asset}`);
     await event(rt.acct.id, t, "size_limit", { source: b.source, position: b.position, limit: b.limit, margin, leverage, asset });
     if (told.rowCount) return;
-    await say(`${head(rt, t)}\n${limitPauseText(b, asset, margin, leverage, OWNER_NAME)}`);
-    if (rt.acct.subscriberId !== null && deps.notifyAccount) {
-      await deps.notifyAccount(rt.acct, limitPauseText(b, asset, margin, leverage, PUBLIC_NAME)).catch(() => undefined);
-    }
+    await say(rt, `${head(rt, t)}\n${limitPauseText(b, asset, margin, leverage, OWNER_NAME)}`);
   }
 
   const clientId = (rt: Runtime, sourceSignalId: string) =>
@@ -443,9 +446,9 @@ export function createExecutor(deps: {
         if (e instanceof BingXError && e.kind === "rate") {
           const until = Number(/unblocked after (\d{13})/.exec(e.message)?.[1]);
           const when = Number.isFinite(until) ? ` до ${new Date(until).toISOString().slice(11, 19)} UTC` : "";
-          await say(`${head(rt, cur)}\nВход отправлен вместе со стопом. BingX временно ограничил частоту запросов${when}: проверка стопа, маржи и тейка отложена.\nБот закончит её сам, как только ограничение снимется (сверка каждые 20 с).`);
+          await say(rt, `${head(rt, cur)}\nВход отправлен вместе со стопом. BingX временно ограничил частоту запросов${when}: проверка стопа, маржи и тейка отложена.\nБот закончит её сам, как только ограничение снимется (сверка каждые 20 с).`);
         } else {
-          await say(`${head(rt, cur)}\nОрдер на вход отправлен, но настройка позиции прервалась: ${errText(e)}\nБот сверит позицию с биржей и закончит защиту в течение минуты.`);
+          await say(rt, `${head(rt, cur)}\nОрдер на вход отправлен, но настройка позиции прервалась: ${errText(e)}\nБот сверит позицию с биржей и закончит защиту в течение минуты.`);
         }
       } else if (cur) {
         await fail(rt, cur, "error", e instanceof Error ? e.message.slice(0, 160) : "");
@@ -484,7 +487,7 @@ export function createExecutor(deps: {
       const mapDetail = mapEv.rows[0]?.detail as { from?: string; to?: string; factor?: number } | undefined;
       const mapNote = mapDetail?.from ? `Сигнал по ${mapDetail.from.replace(/USDT$/, "")}, на BingX — ${String(mapDetail.to).replace(/USDT$/, "")}: цены пересчитаны (×${mapDetail.factor})` : "";
       const late = cur.entry_sent_at ? (cur.entry_sent_at.getTime() - cur.received_at.getTime()) / 1000 : null;
-      await say([
+      await say(rt, [
         `${head(rt, cur)}`,
         `Открыт ${cur.side === "long" ? "лонг" : "шорт"}: вход ${fmt(cur.entry_price)}, объём ${fmt(cur.qty)}`,
         `Стоп ${fmt(cur.stop_price)} (${pct(movePct(cur.side, cur.entry_price!, cur.stop_price!))}) · ликвидация ${fmt(cur.liquidation_price)}`,
@@ -521,7 +524,7 @@ export function createExecutor(deps: {
       const bal = await rt.ex.balance("protect");
       if (Number(amount) > bal.available) {
         await event(rt.acct.id, t, "margin_add_impossible", { amount, available: bal.available, liquidation: p.liquidationPrice, stop: t.stop_price });
-        await say(`${head(rt, t)}\nЛиквидация раньше стопа, а свободной маржи не хватает: нужно долить ${amount} USDT, свободно ${fmt(bal.available)}.\nПозиция закрывается по рынку.`);
+        await say(rt, `${head(rt, t)}\nЛиквидация раньше стопа, а свободной маржи не хватает: нужно долить ${amount} USDT, свободно ${fmt(bal.available)}.\nПозиция закрывается по рынку.`);
         await closeMarket(rt, t, "no_margin_for_stop");
         return null;
       }
@@ -532,7 +535,7 @@ export function createExecutor(deps: {
         // A rate limit or a lost answer is not a refusal: the next pass (20 s) tries again.
         if (!(e instanceof BingXError) || e.kind === "rate" || e.ambiguous) throw e;
         await event(rt.acct.id, t, "margin_add_failed", { amount, message: errText(e), liquidation: p.liquidationPrice, stop: t.stop_price });
-        await say(`${head(rt, t)}\nBingX не принял доливку маржи ${amount} USDT (${errText(e)}): ликвидация осталась раньше стопа.\nПозиция закрывается по рынку.`);
+        await say(rt, `${head(rt, t)}\nBingX не принял доливку маржи ${amount} USDT (${errText(e)}): ликвидация осталась раньше стопа.\nПозиция закрывается по рынку.`);
         await closeMarket(rt, t, "no_margin_for_stop");
         return null;
       }
@@ -588,7 +591,7 @@ export function createExecutor(deps: {
     });
     await event(rt.acct.id, cur, "margin_released", { amount, liquidationBefore: pos.liquidationPrice, liquidation: p.liquidationPrice, stop: cur.stop_price });
     const asset = rt.acct.env === "vst" ? "VST" : "USDT";
-    await say(`${head(rt, cur)}\nСтоп уже в безубытке — долитая маржа выведена обратно: ${amount} ${asset}\nСтоп ${fmt(cur.stop_price)} · ликвидация теперь ${fmt(p.liquidationPrice)}`);
+    await say(rt, `${head(rt, cur)}\nСтоп уже в безубытке — долитая маржа выведена обратно: ${amount} ${asset}\nСтоп ${fmt(cur.stop_price)} · ликвидация теперь ${fmt(p.liquidationPrice)}`);
   }
 
   async function protectiveOrders(rt: Runtime, t: Trade): Promise<{ stops: Order[]; takes: Order[] }> {
@@ -713,7 +716,7 @@ export function createExecutor(deps: {
     const cur = await updateTrade(t.id, { stop_price: newStop, stop_kind: kind });
     await event(rt.acct.id, cur, "stop_moved", { stop: newStop, why, kind });
     if (options.notify !== false) {
-      await say(`${head(rt, cur)}\n${stopMoveLine(kind, movePct(cur.side, cur.entry_price!, newStop), cur.source)}\nНовый стоп: ${fmt(newStop)}`);
+      await say(rt, `${head(rt, cur)}\n${stopMoveLine(kind, movePct(cur.side, cur.entry_price!, newStop), cur.source)}\nНовый стоп: ${fmt(newStop)}`);
     }
   }
 
@@ -756,7 +759,7 @@ export function createExecutor(deps: {
     cur = await tradeById(t.id) ?? cur;
     const q = await rt.ex.ticker(t.symbol, "normal").catch(() => null);
     const at = q && cur.entry_price ? movePct(cur.side, cur.entry_price, q.last) : null;
-    await say([
+    await say(rt, [
       `${head(rt, cur)}`,
       `${closeLine(reason, { source: cur.source })}: закрыто ${fmt(amount)} из ${fmt(cur.initial_qty)}${at !== null ? ` при ${pct(at)} от входа` : ""}.`,
       `Осталось ${fmt(left.qty)}, стоп ${fmt(cur.stop_price)} (${pct(movePct(cur.side, cur.entry_price!, cur.stop_price!))} от входа).`,
@@ -833,7 +836,7 @@ export function createExecutor(deps: {
     });
     await event(rt.acct.id, cur, "closed", { reason, exit, pnl: result });
     const asset = rt.acct.env === "vst" ? "VST" : "USDT";
-    await say([
+    await say(rt, [
       `${head(rt, cur)} · ${cur.side === "long" ? "лонг" : "шорт"}`,
       `Позиция закрыта. ${closeLine(reason, { source: cur.source, takePct: cur.take_pct })}.`,
       `Сверка BingX подтверждена: позиции нет; запись убрана из «Открытых» (обновление в кабинете — до 15 секунд).`,
@@ -1180,7 +1183,7 @@ export function createExecutor(deps: {
       const kept = await keepLiquidationBeyondStop(rt, (await tradeById(cur.id))!, pos);
       if (!kept) return;
       if (kept.added > 0) {
-        await say(`${head(rt, kept.trade)}\nЛиквидация подошла к стопу (комиссии и фандинг съели маржу): долито ${kept.added.toFixed(2)} USDT\nСтоп ${fmt(kept.trade.stop_price)} · ликвидация теперь ${fmt(kept.pos.liquidationPrice)}`);
+        await say(rt, `${head(rt, kept.trade)}\nЛиквидация подошла к стопу (комиссии и фандинг съели маржу): долито ${kept.added.toFixed(2)} USDT\nСтоп ${fmt(kept.trade.stop_price)} · ликвидация теперь ${fmt(kept.pos.liquidationPrice)}`);
       }
       else await releaseAddedMargin(rt, kept.trade, kept.pos);
       if (cur.take_pct) await ensureTake(rt, cur, pos);
