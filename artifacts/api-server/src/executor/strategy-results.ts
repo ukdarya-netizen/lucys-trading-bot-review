@@ -254,11 +254,9 @@ export async function runStrategyResultsPass(log: (m: string, e?: unknown) => vo
   return { done, failed };
 }
 
-/** Production only: first pass 2 minutes after the start, then every 15 minutes. */
-export function startStrategyResults(log: (m: string, e?: unknown) => void): void {
-  if (process.env.REPLIT_DEPLOYMENT !== "1") return;
-  const go = () => { void runStrategyResultsPass(log).catch((e) => log("strategy results pass failed", e)); };
-  setTimeout(() => { go(); setInterval(go, PASS_MS); }, 2 * 60_000);
+/** Disabled: strategy reports now use actual REAL closed trades from ex_trades only. */
+export function startStrategyResults(_log: (m: string, e?: unknown) => void): void {
+  // No background candle simulations.
 }
 
 // ---------------- reports in the shapes the pages already show ----------------

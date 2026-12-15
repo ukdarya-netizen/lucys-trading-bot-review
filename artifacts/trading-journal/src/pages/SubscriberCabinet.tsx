@@ -213,13 +213,13 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
                 ))}
               </div>
               <span className="text-xs text-muted-foreground">
-                {cabRep.isLoading ? "Считается…" : cabRep.error ? (cabRep.error as Error).message
-                  : cabRep.data ? `Реальные сигналы ${BOT_BRAND_NAMES.cab} ${d8(cabRep.data.from)} — ${d8(cabRep.data.to)}, закрытых ${cabRep.data.trades}` : ""}
+                {cabRep.isLoading ? "Загрузка…" : cabRep.error ? (cabRep.error as Error).message
+                  : cabRep.data ? `Сделки REAL ${BOT_BRAND_NAMES.cab} ${d8(cabRep.data.from)} — ${d8(cabRep.data.to)}, закрытых ${cabRep.data.trades}` : ""}
               </span>
             </div>
             <p className="text-xs text-muted-foreground">
-              Под каждой стратегией — что она дала бы на всех сигналах бота при вашем размере ({m.size}), с комиссиями, без реинвеста.
-              Среднее — результат на одну закрытую сделку среди сигналов выбранного периода. По умолчанию — сигналы за последние 180 дней (~6 месяцев); это описание прошлых сделок, не прогноз. Поменяете размер — цифры пересчитаются.
+              Под каждой стратегией — фактические закрытые сделки на счёте REAL при вашем размере ({m.size}), без реинвеста.
+              Среднее — результат на одну закрытую сделку за выбранный период. По умолчанию — последние 180 дней; это описание прошлых сделок, не прогноз. Поменяете размер — цифры пересчитаются.
             </p>
             <StrategyPicker extra={cabResults}
               value={{ strategy: sub.strategy, patternExit: sub.patternExit, patterns: sub.patterns }}
@@ -240,22 +240,14 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
               client.setQueryData<SourcesInfo>(["me-sources"], (old) => old ? { ...old, nihilistSettings: settings } : old);
               void info.refetch(); onChanged();
             }}
-            extra={(strategy, side) => {
-                  const all = nhDatasets(nhRep.data);
-                  const live = all.find((x) => x.name === "live") ?? null;
-                  const hist = all.find((x) => x.name === "history") ?? null;
-                  const line = (d: typeof live) => {
-                    if (!d) return undefined;
-                    const group = side === "long" ? "long_filtered" : "short";
-                    return d.groups?.[group]?.find((x) => x.id === strategy)?.stats;
-                  };
-                  if (!live && !hist) return null;
+            extra={(strategy) => {
+                  const live = nhDatasets(nhRep.data)[0] ?? null;
+                  if (!live) return null;
+                  const stats = live.groups?.all?.find((x) => x.id === strategy)?.stats;
                   return (
                     <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
-                      {live && <><span className="block text-muted-foreground">Реальные сигналы (с фильтрами) {d8(live.from)} — {d8(live.to)}</span>
-                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(live)} m={m} /></>}
-                      {hist && <><span className="block pt-1 text-muted-foreground">Бэктест {d8(hist.from)} — {d8(hist.to)}</span>
-                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(hist)} m={m} /></>}
+                      <span className="block text-muted-foreground">Сделки REAL (180 дней) {d8(live.from)} — {d8(live.to)}</span>
+                      <ResultLine name="Итого" s={stats} m={m} />
                     </span>
                   );
             }} /> : <p role="status" className="text-sm text-muted-foreground">

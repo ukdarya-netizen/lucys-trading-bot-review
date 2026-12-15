@@ -197,19 +197,18 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
   const [fam, setFam] = useState("all");
   const r = q.data;
   const lev = (id: string) => families.find((f) => f.id === id)?.signalLeverage ?? 10;
-  const line = (wayId: string, side: "long" | "short") => {
-    const gs = (r?.groups ?? []).filter((g) => g.side === side && (fam === "all" || g.family === fam));
+  const line = (wayId: string) => {
+    const gs = (r?.groups ?? []).filter((g) => fam === "all" || g.family === fam);
     let n = 0, pending = 0, wins = 0, be = 0, sum = 0, marginSum = 0;
     for (const g of gs) {
       const c = g.ways[wayId];
       if (!c) continue;
       n += c.n; pending += c.pending; wins += c.wins; be += c.breakeven; sum += c.sumPct; marginSum += c.sumPct * lev(g.family);
     }
-    const name = side === "long" ? "Лонги" : "Шорты";
-    if (!n) return <span key={side} className="block text-muted-foreground">{name}: закрытых сделок нет{pending ? ` · в пути ${pending}` : ""}</span>;
+    if (!n) return <span className="block text-muted-foreground">Итого: закрытых сделок нет{pending ? ` · в пути ${pending}` : ""}</span>;
     return (
-      <span key={side} className="block tabular">
-        <b>{name}</b> · {n} сделок{pending ? ` (+${pending} в пути)` : ""} · в плюс {Math.round((wins / n) * 100)}%{be ? ` · б/у ${be}` : ""}
+      <span className="block tabular">
+        <b>Итого</b> · {n} сделок{pending ? ` (+${pending} в пути)` : ""} · в плюс {Math.round((wins / n) * 100)}%{be ? ` · б/у ${be}` : ""}
         {" "}· результат <b className={tone(marginSum)}>{pct(marginSum)}</b> маржи <span className="text-muted-foreground">({pct(sum)} цены)</span>
       </span>
     );
@@ -223,8 +222,8 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
       {r?.staleError && <p className="text-xs text-destructive">{BOT_BRAND_NAMES.btc} сейчас не отвечает ({r.staleError}) — показан расчёт от {new Date(r.staleAt ?? r.asOf).toLocaleString("ru-RU", { timeZone: "Europe/Samara" })}.</p>}
       {r && (
         <p className="text-xs text-muted-foreground">
-          Все сигналы {BOT_BRAND_NAMES.btc}, как если бы каждую сделку вели каждым способом: тот же вход, стоп и срок. Результат — сумма по сделкам в % маржи при плече сигнала
-          (1D x10, 4h и каскад x20), в скобках — в % цены. Комиссии учтены. Внутри свечи сначала проверяется стоп — результат скорее занижен, чем завышен.
+          Только фактические закрытые сделки {BOT_BRAND_NAMES.btc} на счёте REAL за последние 180 дней (без виртуальных расчётов). Результат — сумма по сделкам в % маржи при плече сигнала
+          (1D x10, 4h и каскад x20), в скобках — в % цены.
         </p>
       )}
       {r && (
@@ -232,7 +231,7 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
           {r.ways.map((w, i) => (
             <StrategyCard key={w.id} index={i + 1} label={w.id === "mm" ? `Как ${BOT_BRAND_NAMES.btc}` : w.label}
               description={w.id === "mm" ? BTCMM_DESCRIPTION : "Только расчёт: так бот пока не торгует."} saved={w.id === "mm"} active={w.id === "mm"} readOnly>
-              <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">{line(w.id, "long")}{line(w.id, "short")}</span>
+              <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">{line(w.id)}</span>
             </StrategyCard>
           ))}
         </div>

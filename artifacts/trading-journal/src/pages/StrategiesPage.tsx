@@ -4,14 +4,13 @@
 // strategy, on/off, size and Bitcoin of the owner's account are all in «Мой кабинет». Owner 2026-11-14: Bitcoin Margin
 // Master — its virtual ladders by pattern family and side (decide in January).
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { Loader2, Play } from "lucide-react";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
 import { LoadingOrError, ownerAccountOf, useExecutor, type Status } from "@/components/executor-ui";
 import { num } from "@/components/form-bits";
-import { api, ApiFailure } from "@/lib/subscriber-api";
+import { api } from "@/lib/subscriber-api";
 import { BotBrand, BOT_BRAND_NAMES, BOT_SOURCES, type BotSource } from "@/components/BotBrand";
 import { BtcMmReport } from "@/components/BtcMm";
 
@@ -37,8 +36,8 @@ export default function StrategiesPage() {
         <>
           {!d.enabled && <p className="border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">Торговый бот выключен: в Secrets нет EXECUTOR_V2=1.</p>}
           <p className="border-l-4 border-primary bg-card p-3 text-sm">
-            <b>Стратегии</b> — сколько дала бы каждая стратегия на сигналах бота, при вашем размере сделки. Это для выбора (описание прошлых сделок, не прогноз).
-            Что бот реально сделал на вашем счёте — в <Link href="/journal/overview" className="text-primary underline">«Мой результат»</Link>: там цифры другие, потому что бот открывает не каждый сигнал.
+            <b>Стратегии</b> — статистика только по реальным закрытым сделкам на счёте REAL, пересчитанная на ваш текущий размер сделки (описание прошлых сделок, не прогноз).
+            Полная история счёта — в <Link href="/journal/overview" className="text-primary underline">«Мой результат»</Link>.
             Выбрать стратегию, размер и включить торговлю — в <Link href="/journal/my-bot" className="text-primary underline">«Мой кабинет»</Link>.
           </p>
           <BestPerBotSummary d={d} tab={tab} onSelect={choose} />
@@ -60,13 +59,13 @@ type Stats = {
   n: number; open: number; winPct: number; stopPct: number; avg: number; sum: number; maxDd: number;
   half1: { n: number; avg: number | null }; half2: { n: number; avg: number | null };
 };
-type Group = "long_filtered" | "short";
+type Group = "all" | "long_filtered" | "short";
 type Report = {
   status: string; finishedAt: string | null; error: string | null; progress: { stage: string; done: number; total: number };
   datasets: Dataset[];
 };
-type Dataset = { name: "live" | "history"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
-type NhResponse = { running: boolean; report: Report | null; historyDays: number; sourceError?: string };
+type Dataset = { name: "live"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
+type NhResponse = { running: boolean; report: Report | null; sourceError?: string };
 const sg = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v))}`;
 const tone = (v: number) => (v > 0 ? "text-success" : v < 0 ? "text-destructive" : "");
 const d8 = (s: string | null) => (s ? new Date(s).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
@@ -141,40 +140,30 @@ function BestPerBotSummary({ d, tab, onSelect }: { d: Status; tab: Source; onSel
   }
 
   const nhM = depositOf(d, d.nihilist.settings);
-  const nhDatasets = [
-    ...(nhQ.data?.report?.datasets ?? []).filter((x) => x.name === "live"),
-    ...(nhQ.data?.report?.datasets ?? []).filter((x) => x.name === "history"),
-  ];
-  const nhDs = nhDatasets[0] ?? null;
-  const nhSides: Array<[Group, string]> = [["long_filtered", "Лонги (с фильтрами)"], ["short", "Шорты"]];
-  let nhBest: { label: string; sideLabel: string; stats: Stats } | null = null;
+  const nhDs = (nhQ.data?.report?.datasets ?? []).find((x) => x.name === "live") ?? null;
+  let nhBest: { label: string; stats: Stats } | null = null;
   if (nhDs) {
-    for (const [g, sideLabel] of nhSides) {
-      for (const item of nhDs.groups?.[g] ?? []) {
-        if (item.stats?.n && (!nhBest || item.stats.sum > nhBest.stats.sum)) nhBest = { label: item.label, sideLabel, stats: item.stats };
-      }
+    for (const item of nhDs.groups?.all ?? []) {
+      if (item.stats?.n && (!nhBest || item.stats.sum > nhBest.stats.sum)) nhBest = { label: item.label, stats: item.stats };
     }
   }
-  const nhDsTag = nhDs?.name === "live" ? "с фильтрами" : nhDs?.name === "history" ? `бэктест ${nhQ.data?.historyDays ?? 60} дн.` : "—";
+  const nhDsTag = nhDs ? "REAL · 180 дней" : "—";
 
   const levOf = (famId: string) => d.btc.families.find((f) => f.id === famId)?.signalLeverage ?? 10;
-  let btcBest: { label: string; sideLabel: string; n: number; marginSum: number; sumPct: number; from: string | null; to: string | null } | null = null;
+  let btcBest: { label: string; n: number; marginSum: number; sumPct: number; from: string | null; to: string | null } | null = null;
   if (btcQ.data) {
     for (const w of btcQ.data.ways) {
-      for (const side of ["long", "short"] as const) {
-        const gs = btcQ.data.groups.filter((g) => g.side === side);
-        let n = 0, sumPct = 0, marginSum = 0;
-        let from: string | null = null, to: string | null = null;
-        for (const g of gs) {
-          const c = g.ways[w.id];
-          if (!c || !c.n) continue;
-          n += c.n; sumPct += c.sumPct; marginSum += c.sumPct * levOf(g.family);
-          if (!from || g.firstAt < from) from = g.firstAt;
-          if (!to || g.lastAt > to) to = g.lastAt;
-        }
-        if (n > 0 && (!btcBest || marginSum > btcBest.marginSum)) {
-          btcBest = { label: w.id === "mm" ? `Как ${BOT_BRAND_NAMES.btc}` : w.label, sideLabel: side === "long" ? "Лонги" : "Шорты", n, marginSum, sumPct, from, to };
-        }
+      let n = 0, sumPct = 0, marginSum = 0;
+      let from: string | null = null, to: string | null = null;
+      for (const g of btcQ.data.groups) {
+        const c = g.ways[w.id];
+        if (!c || !c.n) continue;
+        n += c.n; sumPct += c.sumPct; marginSum += c.sumPct * levOf(g.family);
+        if (!from || g.firstAt < from) from = g.firstAt;
+        if (!to || g.lastAt > to) to = g.lastAt;
+      }
+      if (n > 0 && (!btcBest || marginSum > btcBest.marginSum)) {
+        btcBest = { label: w.id === "mm" ? `Как ${BOT_BRAND_NAMES.btc}` : w.label, n, marginSum, sumPct, from, to };
       }
     }
   }
@@ -183,7 +172,7 @@ function BestPerBotSummary({ d, tab, onSelect }: { d: Status; tab: Source; onSel
     <div className="grid gap-3 md:grid-cols-3" data-testid="best-per-bot-summary">
       <button type="button" onClick={() => onSelect("cab")}
         className={`border bg-card p-3 text-left transition-colors ${tab === "cab" ? "border-primary" : "border-border hover:border-primary/40"}`}>
-        <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.cab} · лучший итог (180 дней)</span>
+        <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.cab} · лучший итог (REAL · 180 дней)</span>
         {cabBest ? (() => {
           const res = cabM.fmtResult(cabBest.stats.sum);
           return (
@@ -204,7 +193,7 @@ function BestPerBotSummary({ d, tab, onSelect }: { d: Status; tab: Source; onSel
           const res = nhM.fmtResult(nhBest.stats.sum);
           return (
             <>
-              <span className="mt-1 block text-sm font-bold">{nhBest.label} · {nhBest.sideLabel}</span>
+              <span className="mt-1 block text-sm font-bold">{nhBest.label}</span>
               <span className="mt-1 block text-xs tabular">
                 итог <b className={res.val === null ? "" : tone(res.val)}>{res.text}</b> · {nhBest.stats.n} сделок · {dShort(nhDs.from)} — {dShort(nhDs.to)}
               </span>
@@ -215,10 +204,10 @@ function BestPerBotSummary({ d, tab, onSelect }: { d: Status; tab: Source; onSel
 
       <button type="button" onClick={() => onSelect("btc")}
         className={`border bg-card p-3 text-left transition-colors ${tab === "btc" ? "border-primary" : "border-border hover:border-primary/40"}`}>
-        <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.btc} · лучший итог (все сигналы)</span>
+        <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.btc} · лучший итог (REAL · 180 дней)</span>
         {btcBest ? (
           <>
-            <span className="mt-1 block text-sm font-bold">{btcBest.label} · {btcBest.sideLabel}</span>
+            <span className="mt-1 block text-sm font-bold">{btcBest.label}</span>
             <span className="mt-1 block text-xs tabular">
               итог <b className={tone(btcBest.marginSum)}>{sg(btcBest.marginSum)}%</b> маржи · {btcBest.n} сделок · {dShort(btcBest.from)} — {dShort(btcBest.to)}
             </span>
@@ -237,14 +226,12 @@ type CabReport = {
 const CAB_PERIODS: Array<[number, string]> = [[180, "180 дней"], [90, "90 дней"], [60, "60 дней"], [30, "30 дней"], [0, "всё время"]];
 const CAB_EXITS: Array<[string, string]> = [["follow_cab", `как ${BOT_BRAND_NAMES.cab}`], ["take5", "+5%"], ["take8", "+8%"], ["take10", "+10%"]];
 
-/** CAB: every strategy with its results; the chosen one is marked. */
+/** CAB: real closed trades on REAL by strategy. */
 function CabStrategies({ d }: { d: Status }) {
   const [days, setDays] = useState(180);
-  // Owner 2026-11-16: the bot's own results on the CAB signals it received (always there); CAB's own report as a second view.
-  const [from, setFrom] = useState<"bot" | "cab">("bot");
   const rep = useQuery({
-    queryKey: ["cab-report", days, from],
-    queryFn: () => api<CabReport>(`/journal/executor/cab-report?days=${days}${from === "cab" ? "&from=cab" : ""}`), refetchInterval: 300_000,
+    queryKey: ["cab-report", days, "bot"],
+    queryFn: () => api<CabReport>(`/journal/executor/cab-report?days=${days}`), refetchInterval: 300_000,
   });
   const m = depositOf(d, d.cab.settings);
   const r = rep.data;
@@ -257,21 +244,12 @@ function CabStrategies({ d }: { d: Status }) {
               className={`min-h-10 px-3 text-xs font-bold ${days === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
           ))}
         </div>
-        <div className="inline-grid grid-cols-2 border border-border">
-          {([["bot", "Сигналы, полученные ботом"], ["cab", `Расчёт ${BOT_BRAND_NAMES.cab}`]] as const).map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={from === id} onClick={() => setFrom(id)}
-              className={`min-h-10 px-3 text-xs font-bold ${from === id ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
-          ))}
-        </div>
-        <span className="text-xs text-muted-foreground">{rep.isLoading ? "Загрузка…" : rep.error ? (rep.error as Error).message : r ? `Сигналы ${d8(r.from)} — ${d8(r.to)}, закрытых сделок ${r.trades}${r.own ? ` · обновлено ${d8(r.calculatedAt ?? null)}` : ""}` : ""}</span>
+        <span className="text-xs text-muted-foreground">{rep.isLoading ? "Загрузка…" : rep.error ? (rep.error as Error).message : r ? `Сделки REAL ${d8(r.from)} — ${d8(r.to)}, закрытых ${r.trades}` : ""}</span>
       </div>
-      {r?.staleError && <p className="text-xs text-destructive">{BOT_BRAND_NAMES.cab} сейчас не отвечает ({r.staleError}) — показан его расчёт от {d8(r.staleAt ?? null)}.</p>}
       {r && (
         <p className="text-xs text-muted-foreground">
-          {r.own
-            ? <>Все сигналы {BOT_BRAND_NAMES.cab} четырёх паттернов (без BTC), которые получил торговый бот. Бот сам ведёт каждый сигнал каждой стратегией на 5-минутных свечах BingX: вход — цена в момент получения, стоп сигнала, внутри свечи сначала стоп, потом фикс; стопы, закрытия и отмены {BOT_BRAND_NAMES.cab} — в момент, когда бот их получил. Считается само каждые 15 минут, закрытые сделки сохраняются навсегда. </>
-            : <>Реальные закрытые сигналы {BOT_BRAND_NAMES.cab} четырёх паттернов (без BTC), расчёт самого {BOT_BRAND_NAMES.cab}. Фикс засчитывается, если цена дошла до уровня, иначе — выход {BOT_BRAND_NAMES.cab}. </>}
-          Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста. Среднее — результат на одну закрытую сделку среди сигналов выбранного периода; это описание прошлых сделок, не прогноз.
+          Только фактические закрытые сделки {BOT_BRAND_NAMES.cab} на счёте REAL (без BTC, без симуляций и бэктестов).
+          Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), без реинвеста. Среднее — результат на одну закрытую сделку; это описание прошлых сделок, не прогноз.
         </p>
       )}
     </>
@@ -299,61 +277,31 @@ function CabStrategies({ d }: { d: Status }) {
         </span>
       );
     }
-    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Лонги" r={r.exits?.[id]} money={m} showAverage /></span>;
+    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Итого" r={r.exits?.[id]} money={m} showAverage /></span>;
   };
   return <OwnerStrategyCard toolbar={toolbar} extra={extra} readOnly />;
 }
 
 function NihilistStrategies({ d }: { d: Status }) {
-  const rep = useQuery({ queryKey: ["nihilist-report"], queryFn: () => api<NhResponse>("/journal/executor/nihilist-report"), refetchInterval: 15_000 });
-  // Prefer Nihilist's filtered real-signals report; otherwise use its filtered backtest.
-  const [ds, setDs] = useState<Dataset["name"]>("live");
-  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
-  const run = useMutation({ mutationFn: () => api("/journal/executor/nihilist-report/run", { method: "POST" }), onSuccess: () => void rep.refetch(), onError: (e) => setMsg({ text: e instanceof ApiFailure ? e.message : "Не удалось запустить", bad: true }) });
+  const rep = useQuery({ queryKey: ["nihilist-report"], queryFn: () => api<NhResponse>("/journal/executor/nihilist-report"), refetchInterval: 60_000 });
   const current = d.nihilist.settings.strategy;
   const strategies = d.nihilist.strategies;
   const report = rep.data?.report ?? null;
-  const running = Boolean(rep.data?.running) || report?.status === "running";
-  const liveDs = (report?.datasets ?? []).find((x) => x.name === "live");
-  const histDs = (report?.datasets ?? []).find((x) => x.name === "history");
-  const all: Dataset[] = [...(liveDs ? [liveDs] : []), ...(histDs ? [histDs] : [])];
-  const dataset = all.find((x) => x.name === ds) ?? all[0] ?? null;
-  const sides: Array<[Group, string]> = [["long_filtered", "Лонги (с фильтрами)"], ["short", "Шорты"]];
+  const dataset = (report?.datasets ?? []).find((x) => x.name === "live") ?? null;
 
   const m = depositOf(d, d.nihilist.settings);
 
   return (
-    <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.nihilist}`} current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
-      {/* Owner 2026-11-16 */}
-      <p className="border border-amber-400/50 bg-amber-400/10 p-3 text-xs">
-        Под каждой стратегией — результат при вашем размере сделки. Реальные сигналы и бэктест считает {BOT_BRAND_NAMES.nihilist} с учётом статистических фильтров: для обновления нажмите «{report ? "Пересчитать" : "Посчитать результаты"}».
-      </p>
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="grid grid-cols-1 border border-border sm:inline-grid sm:grid-cols-3">
-          {(["live", "history"] as const).map((n) => (
-            <button key={n} type="button" aria-pressed={dataset?.name === n} onClick={() => setDs(n)} disabled={!all.some((x) => x.name === n)}
-              className={`min-h-10 px-3 text-xs font-bold disabled:opacity-40 ${dataset?.name === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
-              {n === "live" ? "Реальные сигналы (с фильтрами)" : `Бэктест ${rep.data?.historyDays ?? 60} дней (с фильтрами)`}
-            </button>
-          ))}
-        </div>
-        <button type="button" disabled={running || run.isPending} onClick={() => run.mutate()}
-          className="flex min-h-10 items-center gap-2 border border-border px-3 text-xs font-bold hover:border-primary disabled:opacity-50">
-          {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-          {running ? "Считается…" : report ? "Пересчитать" : "Посчитать результаты"}
-        </button>
-        <span className="text-xs text-muted-foreground">
-          {rep.error ? (rep.error as Error).message
-            : rep.data?.sourceError ? `${BOT_BRAND_NAMES.nihilist}: ${rep.data.sourceError}`
-            : !report ? `Расчёт идёт в ${BOT_BRAND_NAMES.nihilist} 20–60 минут и не задерживает сигналы.`
-            : report.status === "running" ? `Идёт: ${report.progress.stage === "history" ? "бэктест" : "реальные сигналы"} ${report.progress.done} из ${report.progress.total}`
-            : report.status === "failed" ? `Ошибка: ${report.error}` : `Посчитано ${d8(report.finishedAt)}`}
-        </span>
-      </div>
-      {dataset && (
+    <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.nihilist}`} current={strategies.find((x) => x.id === current)?.label ?? current}>
+      {rep.error && <p className="text-xs text-destructive">{(rep.error as Error).message}</p>}
+      {dataset ? (
         <p className="text-xs text-muted-foreground">
-          {dataset.name === "history" ? `Бэктест с фильтрами: правила ${BOT_BRAND_NAMES.nihilist} на истории всех пар BingX` : `Реальные сигналы ${BOT_BRAND_NAMES.nihilist} с учётом статистических фильтров`}, {d8(dataset.from)} — {d8(dataset.to)}.
-          Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста.
+          Только фактические закрытые сделки {BOT_BRAND_NAMES.nihilist} на счёте REAL за последние 180 дней ({d8(dataset.from)} — {d8(dataset.to)}, закрытых {dataset.trades}).
+          Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), без реинвеста.
+        </p>
+      ) : rep.data && (
+        <p className="border border-border bg-background/40 p-3 text-xs text-muted-foreground">
+          Закрытых реальных сделок {BOT_BRAND_NAMES.nihilist} на счёте REAL за последние 180 дней пока нет.
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
@@ -362,7 +310,7 @@ function NihilistStrategies({ d }: { d: Status }) {
             saved={current === st.id} active={current === st.id} readOnly>
             {dataset && (
               <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
-                {sides.map(([g, name]) => <ResultLine key={g} name={name} r={dataset.groups?.[g]?.find((x) => x.id === st.id)?.stats} money={m} />)}
+                <ResultLine name="Итого" r={dataset.groups?.all?.find((x) => x.id === st.id)?.stats} money={m} />
               </span>
             )}
           </StrategyCard>

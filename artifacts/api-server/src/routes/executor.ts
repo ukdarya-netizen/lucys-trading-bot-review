@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { requireJournalOwner, requireJournalSession } from "../middlewares/journalAccess";
-import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, saveNihilistSettings, saveSourceSettingsFrom } from "../executor";
-import { btcMmReport, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
+import { executorHealth, executorStatus, executorTradeEvents, saveNihilistSettings, saveSourceSettingsFrom } from "../executor";
+import { describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { isBot } from "../executor/accounts";
 import { listSignals, ownerAccountInfo, saveOwnerAccount, setOwnerBotTrading } from "../executor/owner-account";
 import {
@@ -13,7 +13,8 @@ import { CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingContr
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 import { telegramSender } from "../executor/telegram";
 import { getSourceSettings, type SourceSettings } from "../executor/store";
-import { getResult, ownCabReport, putResult } from "../executor/strategy-results";
+import { realBtcMmReport, realCabReport, realNihilistReport } from "../executor/real-strategy-reports";
+import { getResult, putResult } from "../executor/strategy-results";
 import { getSecurityHealth } from "../lib/security-monitor";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
@@ -218,11 +219,10 @@ router.post("/journal/executor/btcmm-settings", requireJournalSession, requireJo
   }
   res.json({ settings: out.settings });
 });
-// Bitcoin MM's virtual panel (owner 2026-11-14): the ladders on its signals, read from Bitcoin MM with its token.
-router.get("/journal/executor/btcmm-report", requireJournalSession, requireJournalOwner, async (_req, res) => {
+// Bitcoin MM strategy report: actual REAL closed trades only (no virtual ladders).
+router.get("/journal/executor/btcmm-report", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  const out = await cached("src:btcmm", await btcMmReport(), (b) => Array.isArray(b?.groups));
-  res.status(out.status).json(out.body);
+  res.json(await realBtcMmReport(req.query.days ?? 180));
 });
 
 /**
@@ -238,71 +238,27 @@ export async function cached(key: string, out: { status: number; body: any }, go
   if (!last) return out;
   return { status: 200, body: { ...last.body, staleAt: new Date(last.at).toISOString(), staleError: out.body?.error?.message ?? "нет ответа" } };
 }
-const hasDatasets = (b: any) => Array.isArray(b?.report?.datasets) && b.report.datasets.length > 0;
-/** Nihilist's report with its filtered live and history datasets; no local unfiltered signal simulation. */
-export async function nihilistReport(): Promise<{ status: number; body: any }> {
-  const live = await nihilistCall("/api/trading/strategy-report", "GET");
-  let src = live;
-  if (live.status === 200 && !hasDatasets(live.body)) {
-    // A run in progress or a failed run at Nihilist: its status, with the last finished results kept here.
-    const last = await getResult<{ at: number; body: any }>("src:nihilist").catch(() => null);
-    if (last && hasDatasets(last.body)) src = { status: 200, body: { ...live.body, report: { ...(live.body.report ?? last.body.report), datasets: last.body.report.datasets, finishedAt: last.body.report.finishedAt } } };
-  } else src = await cached("src:nihilist", live, hasDatasets);
-  const body = src.status === 200 ? src.body : { running: false, report: null, historyDays: 60, sourceError: src.body?.error?.message ?? "Нигилист не ответил" };
-  return { status: 200, body };
+/** Nihilist strategy report: actual REAL closed trades only (no backtest, no external simulation). */
+export async function nihilistReport(days?: unknown): Promise<{ status: number; body: any }> {
+  return { status: 200, body: await realNihilistReport(days ?? 180) };
 }
-// Nihilist's strategy report, read from Nihilist with the trading token (owner 2026-11-03).
-function nihilistBase(): string | null {
-  const explicit = process.env.NIHILIST_BASE_URL?.trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
-  const sync = process.env.NIHILIST_POSITION_SYNC_URL?.trim();
-  try { return sync ? new URL(sync).origin : null; } catch { return null; }
-}
-export async function nihilistCall(path: string, method: "GET" | "POST") {
-  const base = nihilistBase(), token = process.env.NIHILIST_TRADING_TOKEN?.trim();
-  if (!base || !token) return { status: 503, body: { error: { code: "nihilist_not_configured", message: "Не заданы NIHILIST_POSITION_SYNC_URL и NIHILIST_TRADING_TOKEN" } } };
-  try {
-    const r = await fetch(`${base}${path}`, { method, headers: { "x-trading-token": token, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
-    const body = (await r.json().catch(() => ({}))) as any;
-    return { status: r.status, body: r.ok ? body : { error: { code: String(body?.error ?? r.status), message: r.status === 409 ? "Расчёт уже идёт" : r.status === 401 ? "Нигилист не принял токен" : "Нигилист не ответил" } } };
-  } catch {
-    return { status: 502, body: { error: { code: "nihilist_unreachable", message: "Нигилист недоступен" } } };
-  }
-}
-router.get("/journal/executor/nihilist-report", requireJournalSession, requireJournalOwner, async (_req, res) => {
+router.get("/journal/executor/nihilist-report", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  const out = await nihilistReport();
+  const out = await nihilistReport(req.query.days);
   res.status(out.status).json(out.body);
 });
-router.post("/journal/executor/nihilist-report/run", requireJournalSession, requireJournalOwner, async (_req, res) => {
-  const out = await nihilistCall("/api/trading/strategy-report/run", "POST");
+router.post("/journal/executor/nihilist-report/run", requireJournalSession, requireJournalOwner, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const out = await nihilistReport(req.query.days);
   res.status(out.status).json(out.body);
 });
-// CAB's strategy report (owner 2026-11-03): each way to lead a CAB trade on CAB's real closed signals.
-// Shared with the subscriber pages (owner 2026-11-06): the report holds CAB's signals only, nothing of any account.
-export async function cabReport(daysRaw: unknown): Promise<{ status: number; body: any }> {
-  const token = process.env.TRADING_INGEST_TOKEN?.trim();
-  if (!token) return { status: 503, body: { error: { code: "cab_not_configured", message: "Не задан TRADING_INGEST_TOKEN" } } };
-  const days = Number(daysRaw);
-  const url = new URL("/api/trading/strategy-report", cabOrigin());
-  if (Number.isInteger(days) && days > 0) url.searchParams.set("days", String(days));
-  try {
-    const r = await fetch(url, { headers: { "x-trading-token": token, accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-    const body = (await r.json().catch(() => ({}))) as any;
-    if (r.ok) return { status: 200, body };
-    return { status: r.status, body: { error: { code: String(body?.error ?? r.status), message: r.status === 401 ? "CAB не принял токен" : r.status === 404 ? "В CAB ещё нет расчёта стратегий — опубликуйте CAB" : "CAB не ответил" } } };
-  } catch {
-    return { status: 502, body: { error: { code: "cab_unreachable", message: "CAB недоступен" } } };
-  }
-}
 router.get("/journal/executor/cab-report", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const out = await cabReportFor(req.query.days, req.query.from);
   res.status(out.status).json(out.body);
 });
-/** Owner 2026-11-16: by default the bot's own results on the CAB signals it received; from=cab — CAB's own report (kept here). */
-export async function cabReportFor(days: unknown, from: unknown): Promise<{ status: number; body: any }> {
-  if (from === "cab") return cached(`src:cab:${String(days ?? "")}`, await cabReport(days), (b) => Boolean(b?.exits));
-  return { status: 200, body: await ownCabReport(days) };
+/** CAB strategy report: actual REAL closed trades only (no candle simulation, no external report). */
+export async function cabReportFor(days: unknown, _from?: unknown): Promise<{ status: number; body: any }> {
+  return { status: 200, body: await realCabReport(days) };
 }
 export default router;
