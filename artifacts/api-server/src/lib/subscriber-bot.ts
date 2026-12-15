@@ -156,7 +156,9 @@ export async function decide(id: number, decision: Decision, by: string, term: T
     const until = isOwnerRow(cur) ? null
       : chosen ?? (decision === "unblock" && !term.months && cur.subscribed_until && new Date(cur.subscribed_until) > now ? new Date(cur.subscribed_until) : plusMonth);
     row = (await pool.query(
-      `UPDATE subscribers SET status = 'approved', decided_at = now(), decided_by = $2, subscribed_until = $3, expiry_notice = NULL,
+      `UPDATE subscribers SET status = 'approved',
+         real_allowed = CASE WHEN status = 'approved' THEN real_allowed ELSE true END,
+         decided_at = now(), decided_by = $2, subscribed_until = $3, expiry_notice = NULL,
          version = version + 1, updated_at = now() WHERE id = $1 RETURNING *`, [id, by, until])).rows[0];
     const renewal = decision === "approve" && active && cur.subscribed_until;
     if (!isOwnerRow(row)) void toSubscriber(row, decision === "unblock" ? TEXT.unblocked(until) : renewal ? TEXT.renewed(until) : TEXT.started(until));
