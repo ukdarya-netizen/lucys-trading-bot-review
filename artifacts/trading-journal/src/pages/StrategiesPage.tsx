@@ -69,7 +69,6 @@ type NhResponse = { running: boolean; report: Report | null; historyDays: number
 const SIDES: Array<[Group, string]> = [["long_filtered", "Лонги"], ["short", "Шорты"]];
 const sg = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v))}`;
 const tone = (v: number) => (v > 0 ? "text-success" : v < 0 ? "text-destructive" : "");
-const stable = (s: Stats) => (s.half1.avg ?? -1) > 0 && (s.half2.avg ?? -1) > 0;
 const d8 = (s: string | null) => (s ? new Date(s).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
 
 /** Deposit growth at the owner's size for this bot: a trade's price move × 10x × the share of the balance put in. */
@@ -82,15 +81,15 @@ function depositOf(d: Status, s: { allocationMode: "percent" | "amount"; allocat
 }
 type Dep = ReturnType<typeof depositOf>;
 
-function ResultLine({ name, r, money: m }: { name: string; r: Stats | undefined; money: Dep }) {
+function ResultLine({ name, r, money: m, showAverage = false }: { name: string; r: Stats | undefined; money: Dep; showAverage?: boolean }) {
   if (!r || !r.n) return <span className="block text-muted-foreground">{name}: сделок нет</span>;
-  const grow = m.dep(r.sum), dd = m.dep(r.maxDd);
+  const grow = m.dep(r.sum), avg = m.dep(r.avg), dd = m.dep(r.maxDd);
   return (
     <span className="block tabular">
       <b>{name}</b> · {r.n} сделок · в плюс {Math.round(r.winPct)}% · депозит{" "}
       <b className={grow === null ? "" : tone(grow)}>{grow === null ? "—" : `${sg(grow)}%${m.cash(grow)}`}</b>
+      {showAverage && <> · среднее/сделку <span className={avg === null ? "" : tone(avg)}>{avg === null ? "—" : `${sg(avg)}%${m.cash(avg)}`}</span></>}
       {" "}· просадка <span className="text-destructive">{dd === null ? "—" : `−${num(dd)}%`}</span>
-      {" "}· устойчиво {stable(r) ? <span className="text-success">да</span> : <span className="text-destructive">нет</span>}
     </span>
   );
 }
@@ -100,12 +99,12 @@ type CabReport = {
   own?: boolean; signals?: number; calculatedAt?: string | null; staleAt?: string; staleError?: string;
   exits: Record<string, Stats>; byPattern: Record<string, Record<string, Stats>>;
 };
-const CAB_PERIODS: Array<[number, string]> = [[30, "30 дней"], [60, "60 дней"], [90, "90 дней"], [0, "всё время"]];
+const CAB_PERIODS: Array<[number, string]> = [[180, "180 дней"], [90, "90 дней"], [60, "60 дней"], [30, "30 дней"], [0, "всё время"]];
 const CAB_EXITS: Array<[string, string]> = [["follow_cab", `как ${BOT_BRAND_NAMES.cab}`], ["take5", "+5%"], ["take8", "+8%"], ["take10", "+10%"]];
 
 /** CAB: every strategy with its results; the chosen one is marked. */
 function CabStrategies({ d }: { d: Status }) {
-  const [days, setDays] = useState(60);
+  const [days, setDays] = useState(180);
   // Owner 2026-11-16: the bot's own results on the CAB signals it received (always there); CAB's own report as a second view.
   const [from, setFrom] = useState<"bot" | "cab">("bot");
   const rep = useQuery({
@@ -117,7 +116,7 @@ function CabStrategies({ d }: { d: Status }) {
   const toolbar = (
     <>
       <div className="flex flex-wrap items-center gap-3">
-        <div className="inline-grid grid-cols-4 border border-border">
+        <div className="grid grid-cols-3 border border-border sm:grid-cols-5">
           {CAB_PERIODS.map(([n, label]) => (
             <button key={n} type="button" aria-pressed={days === n} onClick={() => setDays(n)}
               className={`min-h-10 px-3 text-xs font-bold ${days === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
@@ -137,7 +136,7 @@ function CabStrategies({ d }: { d: Status }) {
           {r.own
             ? <>Все сигналы {BOT_BRAND_NAMES.cab} четырёх паттернов (без BTC), которые получил торговый бот. Бот сам ведёт каждый сигнал каждой стратегией на 5-минутных свечах BingX: вход — цена в момент получения, стоп сигнала, внутри свечи сначала стоп, потом фикс; стопы, закрытия и отмены {BOT_BRAND_NAMES.cab} — в момент, когда бот их получил. Считается само каждые 15 минут, закрытые сделки сохраняются навсегда. </>
             : <>Реальные закрытые сигналы {BOT_BRAND_NAMES.cab} четырёх паттернов (без BTC), расчёт самого {BOT_BRAND_NAMES.cab}. Фикс засчитывается, если цена дошла до уровня, иначе — выход {BOT_BRAND_NAMES.cab}. </>}
-          Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста. «Устойчиво» — в плюсе в обеих половинах периода.
+          Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста. Среднее — результат на одну закрытую сделку среди сигналов выбранного периода; это описание прошлых сделок, не прогноз.
         </p>
       )}
     </>
@@ -153,8 +152,11 @@ function CabStrategies({ d }: { d: Status }) {
               <span key={p.id} className="block tabular">
                 <b>{p.label}</b>{!st ? <span className="text-muted-foreground"> · сделок нет</span> : <> · {st.follow_cab?.n ?? 0} сделок · депозит{" "}
                   {CAB_EXITS.map(([e, label], i) => {
-                    const g = st[e] ? m.dep(st[e]!.sum) : null;
-                    return <span key={e}>{i ? " · " : ""}{label} <span className={g === null ? "" : tone(g)}>{g === null ? "—" : `${sg(g)}%`}</span></span>;
+                    const stats = st[e];
+                    const g = stats ? m.dep(stats.sum) : null;
+                    const avg = stats?.n ? m.dep(stats.avg) : null;
+                    return <span key={e}>{i ? " · " : ""}{label} <span className={g === null ? "" : tone(g)}>{g === null ? "—" : `${sg(g)}%`}</span>
+                      {avg !== null && <span className="text-muted-foreground"> · ср./сделку {sg(avg)}%</span>}</span>;
                   })}</>}
               </span>
             );
@@ -162,7 +164,7 @@ function CabStrategies({ d }: { d: Status }) {
         </span>
       );
     }
-    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Лонги" r={r.exits?.[id]} money={m} /></span>;
+    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Лонги" r={r.exits?.[id]} money={m} showAverage /></span>;
   };
   return <OwnerStrategyCard toolbar={toolbar} extra={extra} readOnly />;
 }
@@ -218,7 +220,6 @@ function NihilistStrategies({ d }: { d: Status }) {
             ? `Все сигналы ${BOT_BRAND_NAMES.nihilist}, которые получил торговый бот: бот сам ведёт каждый сигнал каждой стратегией на 5-минутных свечах BingX (вход — цена в момент получения, стоп сигнала, внутри свечи сначала стоп; стопы, закрытия и отмены ${BOT_BRAND_NAMES.nihilist} — в момент получения; закрытие по сроку — при любой стратегии), обновлено ${d8(own?.calculatedAt ?? null)}`
             : dataset.name === "history" ? `Бэктест: правила ${BOT_BRAND_NAMES.nihilist} на истории всех пар BingX` : `Реальные сигналы ${BOT_BRAND_NAMES.nihilist}, расчёт самого ${BOT_BRAND_NAMES.nihilist}`}, {d8(dataset.from)} — {d8(dataset.to)}.
           Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста.
-          «Устойчиво» — в плюсе в обеих половинах периода.
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-2">

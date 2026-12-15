@@ -156,7 +156,7 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
   const [error, setError] = useState<string | null>(null);
   // Owner 2026-11-06: the subscriber chooses by the numbers — each card shows what that way of leading
   // gave on the bot's real signals, at the subscriber's own size.
-  const [days, setDays] = useState(60);
+  const [days, setDays] = useState(180);
   const cabRep = useCabReport(days);
   const nhRep = useNihilistReport();
   const m = money(sub.positionSettings, sub.tradingAccount);
@@ -206,7 +206,7 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
         {active === "cab" ? (
           <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.cab}`} current={sub.strategyText ?? null}>
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-grid grid-cols-4 border border-border">
+              <div className="grid grid-cols-3 border border-border sm:grid-cols-5">
                 {CAB_PERIODS.map(([n, label]) => (
                   <button key={n} type="button" aria-pressed={days === n} onClick={() => setDays(n)}
                     className={`min-h-10 px-2 text-xs font-bold sm:px-3 ${days === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
@@ -219,7 +219,7 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
             </div>
             <p className="text-xs text-muted-foreground">
               Под каждой стратегией — что она дала бы на всех сигналах бота при вашем размере ({m.size}), с комиссиями, без реинвеста.
-              «Устойчиво» — в плюсе в обеих половинах периода. Поменяете размер — цифры пересчитаются.
+              Среднее — результат на одну закрытую сделку среди сигналов выбранного периода. По умолчанию — сигналы за последние 180 дней (~6 месяцев); это описание прошлых сделок, не прогноз. Поменяете размер — цифры пересчитаются.
             </p>
             <StrategyPicker extra={cabResults}
               value={{ strategy: sub.strategy, patternExit: sub.patternExit, patterns: sub.patterns }}
