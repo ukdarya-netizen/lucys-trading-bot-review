@@ -31,6 +31,17 @@ export type Subscription = {
   tradeSources: string[];
 };
 
+export type TradingReadiness = {
+  canStart: boolean;
+  checks: Array<{
+    id: string;
+    label: string;
+    ready: boolean;
+    blocking: boolean;
+    detail: string;
+  }>;
+};
+
 export type PositionSettings = {
   allocationMode: "percent" | "amount";
   allocationValue: number;

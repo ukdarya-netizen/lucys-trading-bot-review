@@ -14,11 +14,12 @@ import { NihilistSideSettings, type NihilistSettings, type NihilistStrategyChoic
 import { formatPercent, formatUsdt, inPeriod, summarize, toneClass, closeReasonGroup } from "@/lib/performance";
 import {
   api, ApiFailure, positionSettingsText, runtimeText,
-  type PerformanceTrade, type PositionChoices, type PositionSettings, type Subscription,
+  type PerformanceTrade, type PositionChoices, type PositionSettings, type Subscription, type TradingReadiness,
 } from "@/lib/subscriber-api";
 
 type SubscriptionResponse = {
   subscription: Subscription; strategyChoices: StrategyChoices; keysConfigured: boolean; positionChoices: PositionChoices;
+  tradingReadiness: TradingReadiness;
   telegramBot: string | null;
   /** Owner 2026-12-06: bots paused because the size went over the position limit (after the last settings change). */
   sizeLimitPause?: SizePause[];
@@ -382,7 +383,7 @@ function AccountStep({ sub, onChanged }: { sub: Subscription; onChanged: () => v
   );
 }
 
-function TradingStep({ sub, onChanged }: { sub: Subscription; onChanged: () => void }) {
+function TradingStep({ sub, readiness, onChanged }: { sub: Subscription; readiness: TradingReadiness; onChanged: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api("/me/trading", { method: "POST", body: { enabled } }),
@@ -390,7 +391,6 @@ function TradingStep({ sub, onChanged }: { sub: Subscription; onChanged: () => v
     onError: (e) => setError(e instanceof ApiFailure ? e.message : "Не удалось"),
   });
   const state = runtimeText(sub);
-  const ready = Boolean(sub.apiKeyVerifiedAt && (sub.strategy || !sub.tradeSources.includes("cab")));
   const dot = { ok: "bg-success", wait: "bg-amber-400", bad: "bg-destructive", off: "bg-muted-foreground" }[state.tone];
   return (
     <Step n={6} title="Торговля" done={sub.tradingEnabled}>
@@ -401,19 +401,43 @@ function TradingStep({ sub, onChanged }: { sub: Subscription; onChanged: () => v
           <Square className="h-4 w-4" /> Стоп
         </button>
       ) : (
-        <button type="button" onClick={() => toggle.mutate(true)} disabled={!ready || toggle.isPending}
+        <button type="button" onClick={() => toggle.mutate(true)} disabled={!readiness.canStart || toggle.isPending}
           className="flex h-12 w-full items-center justify-center gap-2 bg-success text-sm font-bold text-success-foreground disabled:opacity-40 sm:w-auto sm:px-8">
           <Play className="h-4 w-4" /> Старт
         </button>
       )}
-      {!ready && !sub.tradingEnabled && <p className="mt-3 text-xs text-muted-foreground">Сначала ключ (шаг 2) и стратегия {BOT_BRAND_NAMES.cab} (шаг 4).</p>}
+      {!sub.tradingEnabled && (
+        <div className="mt-4 space-y-3 border border-border bg-background p-4" data-testid="trading-readiness">
+          <h3 className="text-sm font-bold">Проверка перед стартом</h3>
+          <ul className="space-y-3">
+            {readiness.checks.map((check) => (
+              <li key={check.id} data-testid={`trading-readiness-${check.id}`} className="flex gap-3 text-sm">
+                <span aria-hidden="true" className={`mt-0.5 shrink-0 font-bold ${check.ready ? "text-success" : check.blocking ? "text-destructive" : "text-amber-300"}`}>
+                  {check.ready ? "✓" : check.blocking ? "!" : "i"}
+                </span>
+                <div>
+                  <p className={`font-semibold ${!check.ready && check.blocking ? "text-destructive" : ""}`}>
+                    {check.label}: {check.ready ? "готово" : check.blocking ? "нужно исправить" : "не настроено"}
+                  </p>
+                  <p className="text-xs text-muted-foreground">{check.detail}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {readiness.canStart && (
+            <p className="text-xs text-success">
+              Все проверки пройдены. После старта бот ждёт новые сигналы из выбранных источников.
+            </p>
+          )}
+        </div>
+      )}
       <p className="mt-4 text-xs text-muted-foreground">
         {sub.tradingAccount === "real"
           ? <b className="text-destructive">Торговля идёт на РЕАЛЬНОМ счёте BingX. </b>
           : "Торговля идёт на демо-счёте BingX VST. "}
         «Стоп» сразу прекращает новые входы; уже открытые сделки бот доводит до закрытия.
       </p>
-      {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
+      {error && <p className="mt-3 whitespace-pre-line text-sm text-destructive">{error}</p>}
     </Step>
   );
 }
@@ -439,7 +463,7 @@ export function SubscriberCabinetBody({ embedded = false, inApp = false }: { emb
   if (query.error || !query.data) {
     return <Wrap><Notice icon={<ShieldX className="h-10 w-10 text-destructive" />} title="Не удалось загрузить" text="Обновите страницу чуть позже." /></Wrap>;
   }
-  const { subscription: sub, strategyChoices, keysConfigured, positionChoices, telegramBot, sizeLimitPause, patternSizes } = query.data;
+  const { subscription: sub, strategyChoices, keysConfigured, positionChoices, telegramBot, sizeLimitPause, patternSizes, tradingReadiness } = query.data;
   if (sub.status === "pending") {
     return <Wrap><Notice icon={<Clock className="h-10 w-10 text-primary" />} title="Заявка отправлена"
       text="Владелец получит её и одобрит. Эта страница обновится сама, ничего нажимать не нужно." />
@@ -470,7 +494,7 @@ export function SubscriberCabinetBody({ embedded = false, inApp = false }: { emb
       <SourcesStep sub={sub} onChanged={refresh} />
       <StrategyStep sub={sub} choices={strategyChoices} patternSizes={patternSizes ?? {}} onChanged={refresh} />
       <SizeStep key={`${sub.tradingAccount}:${JSON.stringify(sub.positionSettings)}`} sub={sub} choices={positionChoices} paused={sizeLimitPause ?? []} onChanged={refresh} />
-      <TradingStep sub={sub} onChanged={refresh} />
+      <TradingStep sub={sub} readiness={tradingReadiness} onChanged={refresh} />
       {/* Owner 2026-11-17: results live in «Мой результат» only (one account at a time, with its money) — not repeated here. */}
       <p className="flex items-center gap-2 text-xs text-muted-foreground"><KeyRound className="h-3.5 w-3.5" />Ключ хранится зашифрованным и никому не показывается, включая владельца.</p>
     </Wrap>

@@ -4,6 +4,7 @@ import { pool } from "@workspace/db";
 import { SetSubscriberSourcesBody, SetSubscriberSourcesParams, SetSubscriberSourcesResponse } from "@workspace/api-zod";
 import { announceRequest, botUsername, decide, isOwnerRow, send as sendTelegram, TEXT as SUB_TEXT, type Decision, type Term } from "../lib/subscriber-bot";
 import { getSourceSettings } from "../executor/store";
+import { getTradingControl, productionTrading } from "../executor/trading-controls";
 import { telegramSender } from "../executor/telegram";
 import { LEVERAGE } from "../executor/accounts";
 import { limitRefusal, positionOverLimit } from "../executor/size-limits";
@@ -113,6 +114,104 @@ function publicView(row: Row) {
 /** Approved with an end date in the past (owner 2026-11-03, as CAB). */
 const subscriptionEnded = (row: Row) =>
   row.status === "approved" && Boolean(row.subscribed_until) && new Date(row.subscribed_until as string).getTime() <= Date.now();
+
+type TradingReadinessCheck = {
+  id: string;
+  label: string;
+  ready: boolean;
+  blocking: boolean;
+  detail: string;
+};
+
+async function subscriberTradingReadiness(row: Row) {
+  const checks: TradingReadinessCheck[] = [];
+  const add = (id: string, label: string, ready: boolean, detail: string, blocking = true) =>
+    checks.push({ id, label, ready, blocking, detail });
+  const selectedSources = String(row.trade_sources ?? "").split(",").filter(Boolean);
+  const sourceNames: Record<string, string> = { cab: "Crypto Alts Bullet", nihilist: "Нигилист", btc: "Bitcoin Margin Master" };
+  const [subscriberControl, sourceSettings] = await Promise.all([
+    getTradingControl("subscribers").catch(() => null),
+    Promise.all(selectedSources.map(async (source) => {
+      try { return [source, await getSourceSettings(source)] as const; }
+      catch { return [source, null] as const; }
+    })),
+  ]);
+
+  const production = productionTrading();
+  add("production", "Опубликованная торговая среда", production,
+    production ? "Сервер опубликован." : "Торговля запускается только на опубликованном сайте.");
+  const executorEnabled = process.env.EXECUTOR_V2 === "1";
+  add("executor", "Торговый исполнитель", executorEnabled,
+    executorEnabled ? "Исполнитель включён." : "Исполнитель отключён; владелец должен включить его на сервере.");
+  const subscriberExecutorEnabled = process.env.EXECUTOR_SUBSCRIBERS === "1";
+  add("subscriber_executor", "Исполнитель подписчиков", subscriberExecutorEnabled,
+    subscriberExecutorEnabled ? "Подписчики разрешены конфигурацией сервера." : "Владелец должен включить подписчиков в конфигурации сервера.");
+  const keysConfigured = subscriberKeysConfigured();
+  add("key_storage", "Хранилище ключа", keysConfigured,
+    keysConfigured ? "Зашифрованное хранилище готово." : "Владелец должен настроить защищённое хранилище API-ключей.");
+  add("subscriber_control", "Доступ подписчиков к торговле", Boolean(subscriberControl?.enabled),
+    subscriberControl === null ? "Не удалось проверить серверный переключатель; сообщите владельцу."
+      : subscriberControl.enabled ? "Владелец разрешил торговлю подписчиков."
+        : "Владелец приостановил торговлю подписчиков.");
+
+  add("approval", "Одобрение заявки", row.status === "approved",
+    row.status === "approved" ? "Заявка одобрена." : "Дождитесь одобрения владельца.");
+  const activeSubscription = row.status === "approved" && !subscriptionEnded(row);
+  add("subscription", "Срок подписки", activeSubscription,
+    activeSubscription ? "Подписка активна." : subscriptionEnded(row)
+      ? "Подписка закончилась; попросите владельца продлить её."
+      : "Торговля станет доступна после одобрения заявки.");
+  const hasSavedKey = Boolean(row.api_key_encrypted && row.api_secret_encrypted);
+  const keyVerified = Boolean(row.api_key_verified_at);
+  add("api_key", "Ключ BingX", hasSavedKey && keyVerified,
+    !hasSavedKey ? "Добавьте API Key и Secret на шаге 2."
+      : !keyVerified ? "Проверьте и сохраните ключ на шаге 2."
+        : "Ключ сохранён и проверен; значения ключей скрыты.");
+
+  const account = subscriberAccount(row);
+  if (account === "real") {
+    const realReady = Boolean(row.real_allowed && row.real_key_verified_at);
+    add("real_account", "Подготовка REAL-счёта", realReady,
+      !row.real_allowed ? "Попросите владельца разрешить REAL."
+        : !row.real_key_verified_at ? "Проверьте ключ на реальном счёте на шаге 2."
+          : "REAL разрешён владельцем, ключ проверен.");
+  } else {
+    const vstReady = !row.key_is_owner_main;
+    add("vst_account", "Подготовка VST-счёта", vstReady,
+      vstReady ? "Ключ относится к отдельному счёту." : "Этот ключ уже занят основным ботом. Выберите REAL или другой ключ BingX.");
+  }
+
+  add("sources_selected", "Источники сигналов", selectedSources.length > 0,
+    selectedSources.length ? `Выбрано: ${selectedSources.map((source) => sourceNames[source] ?? source).join(", ")}.`
+      : "Выберите хотя бы один источник на шаге 3.");
+  for (const [source, settings] of sourceSettings) {
+    const sourceReady = Boolean(settings?.enabled && settings.subscribers);
+    add(`source_${source}`, sourceNames[source] ?? source, sourceReady,
+      !settings ? "Не удалось прочитать настройки источника; сообщите владельцу."
+        : !settings.enabled ? "Источник выключен владельцем."
+          : !settings.subscribers ? "Источник пока закрыт для подписчиков; попросите владельца открыть его."
+            : "Источник включён и открыт подписчикам.");
+  }
+  const needsCabStrategy = selectedSources.includes("cab");
+  const cabStrategyReady = !needsCabStrategy || Boolean(subscriberTradingStrategy(row));
+  add("cab_strategy", "Стратегия Crypto Alts Bullet", cabStrategyReady,
+    !needsCabStrategy ? "Не требуется: Crypto Alts Bullet не выбран."
+      : cabStrategyReady ? "Стратегия выбрана."
+        : "Выберите стратегию Crypto Alts Bullet на шаге 4 или снимите этот источник на шаге 3.");
+
+  add("telegram", "Уведомления Telegram", Boolean(row.telegram_chat_id),
+    row.telegram_chat_id ? "Чат привязан; туда придут уведомления о запуске и сделках."
+      : "Не блокирует торговлю. Привяжите Telegram в кабинете, чтобы получать сообщения.", false);
+  const runtimeReason = typeof row.runtimeReason === "string" ? row.runtimeReason.trim() : "";
+  if (row.trading_enabled && ["blocked", "error"].includes(String(row.runtime_status))) {
+    add("runtime", "Состояние исполнителя", false,
+      runtimeReason || "Исполнитель сообщил блокировку без пояснения; владельцу нужны логи сервера.");
+  }
+  return {
+    canStart: checks.every((check) => !check.blocking || check.ready),
+    checks,
+  };
+}
 
 /** The owner uses the same cabinet as a subscriber ("Мой кабинет"), approved at once. */
 const isOwner = (userId: string | null | undefined) =>
@@ -310,6 +409,7 @@ router.get("/me/subscription", async (req, res) => {
     strategies: Object.entries(strategies).map(([id, s]) => ({ id, label: s.label, available: s.available })),
     strategyChoices: strategyChoices(),
     keysConfigured: subscriberKeysConfigured(),
+    tradingReadiness: await subscriberTradingReadiness(row),
     telegramBot: await botUsername().catch(() => null),
     positionChoices: { leverage: SUBSCRIBER_LEVERAGE_CHOICES, allocation: ALLOCATION_LIMITS },
     sizeLimitPause: await sizeLimitPause(row).catch(() => []),
@@ -727,19 +827,16 @@ router.post("/me/trading", async (req, res) => {
   const row = await subscriberFor(req);
   const enable = req.body?.enabled === true;
   if (enable) {
-    if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-    if (subscriptionEnded(row)) return refuse(res, 403, "subscription_ended", "Подписка закончилась — чтобы продлить доступ, напишите Люси");
-    if (!row.api_key_verified_at) return refuse(res, 422, "no_key", "Сначала добавьте и проверьте ключ BingX");
-    // A CAB strategy is needed only when the person trades CAB signals (Nihilist is led by the owner's rules).
-    if (String(row.trade_sources ?? "cab").split(",").includes("cab") && !subscriberTradingStrategy(row)) {
-      return refuse(res, 422, "no_strategy", "Выберите стратегию CAB");
-    }
-    if (subscriberAccount(row) === "vst" && row.key_is_owner_main) {
-      return refuse(res, 409, "same_as_owner_bot",
-        "На демо-счёте этого ключа уже торгует основной бот. Выберите реальный счёт или ключ другого аккаунта BingX.");
-    }
-    if (subscriberAccount(row) === "real" && (!row.real_allowed || !row.real_key_verified_at)) {
-      return refuse(res, 403, "real_not_ready", "Реальный счёт не разрешён владельцем или ключ не проверен на реальном счёте");
+    const readiness = await subscriberTradingReadiness(row);
+    const blockers = readiness.checks.filter((check) => check.blocking && !check.ready);
+    if (blockers.length) {
+      res.status(409).json({
+        error: {
+          code: "trading_not_ready",
+          message: blockers.map((check) => `${check.label}: ${check.detail}`).join("\n"),
+        },
+      });
+      return;
     }
     await pool.query(
       "UPDATE subscribers SET trading_enabled = true, trading_started_at = now(), updated_at = now() WHERE id = $1",
