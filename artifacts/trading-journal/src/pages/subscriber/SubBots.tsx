@@ -14,22 +14,16 @@ type Stats = {
   half1: { n: number; avg: number | null }; half2: { n: number; avg: number | null };
 };
 type CabReport = { days: number | null; from: string | null; to: string | null; trades: number; exits: Record<string, Stats>; byPattern: Record<string, Record<string, Stats>> };
-type NhDataset = { name: "live" | "history" | "bot"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
-type Group = "long_filtered" | "long_all" | "short";
+type NhDataset = { name: "live" | "history"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
+type Group = "long_filtered" | "short";
 type NhReport = {
   status: string; finishedAt: string | null; error: string | null;
   datasets: NhDataset[];
 };
-type NhResponse = { running: boolean; report: NhReport | null; historyDays: number; own?: NhDataset };
-/**
- * Prefer Nihilist's own filtered datasets («live» and «history»); keep the bot's raw
- * received signals separately as «bot» (unfiltered) rather than replacing «live».
- */
+type NhResponse = { running: boolean; report: NhReport | null; historyDays: number };
+/** Only Nihilist's filtered reports are used for strategy statistics. */
 export function nhDatasets(data: NhResponse | undefined): NhDataset[] {
-  const live = (data?.report?.datasets ?? []).filter((x) => x.name === "live");
-  const history = (data?.report?.datasets ?? []).filter((x) => x.name === "history");
-  const own = data?.own && (data.own.trades > 0 || data.own.from) ? [data.own] : [];
-  return [...live, ...history, ...own];
+  return (data?.report?.datasets ?? []).filter((x) => x.name === "live" || x.name === "history");
 }
 
 const CAB_EXITS: Array<[string, string]> = [["follow_cab", `Как ${BOT_BRAND_NAMES.cab}`], ["take5", "Фикс +5%"], ["take8", "Фикс +8%"], ["take10", "Фикс +10%"]];
@@ -155,8 +149,7 @@ function bestCabVariant(r: CabReport | undefined) {
 
 function bestNihilistVariant(ds: NhDataset | null) {
   if (!ds) return null;
-  const longGroup: Group = ds.name === "bot" ? "long_all" : "long_filtered";
-  const sides: Array<[Group, string]> = [[longGroup, ds.name === "bot" ? "Лонги (без фильтров)" : "Лонги"], ["short", "Шорты"]];
+  const sides: Array<[Group, string]> = [["long_filtered", "Лонги (с фильтрами)"], ["short", "Шорты"]];
   let best: { id: string; label: string; sideLabel: string; stats: Stats } | null = null;
   for (const [g, sideLabel] of sides) {
     for (const item of ds.groups?.[g] ?? []) {
@@ -173,20 +166,19 @@ function Nihilist({ m }: { m: Money }) {
   const report = q.data?.report ?? null;
   const all = nhDatasets(q.data);
   const dataset = all.find((x) => x.name === ds) ?? all[0] ?? null;
-  const longGroup: Group = dataset?.name === "bot" ? "long_all" : "long_filtered";
   const sides: Array<[Group, string]> = [
-    [longGroup, dataset?.name === "bot" ? "Лонги (все сигналы, без фильтров)" : "Лонги (с фильтрами)"],
+    ["long_filtered", "Лонги (с фильтрами)"],
     ["short", "Шорты"],
   ];
-  const ids = dataset ? [...new Map([...(dataset.groups?.[longGroup] ?? []), ...(dataset.groups?.short ?? [])].map((x) => [x.id, x.label])).entries()] : [];
+  const ids = dataset ? [...new Map([...(dataset.groups?.long_filtered ?? []), ...(dataset.groups?.short ?? [])].map((x) => [x.id, x.label])).entries()] : [];
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="grid grid-cols-1 border border-border sm:inline-grid sm:grid-cols-3">
-          {(["live", "history", "bot"] as const).map((n) => (
+        <div className="grid grid-cols-1 border border-border sm:inline-grid sm:grid-cols-2">
+          {(["live", "history"] as const).map((n) => (
             <button key={n} type="button" aria-pressed={dataset?.name === n} onClick={() => setDs(n)} disabled={!all.some((x) => x.name === n)}
               className={`min-h-10 px-3 text-xs font-bold disabled:opacity-40 ${dataset?.name === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
-              {n === "live" ? "Реальные сигналы (с фильтрами)" : n === "history" ? `Бэктест ${q.data?.historyDays ?? 60} дней` : "Все сигналы (без фильтров)"}
+              {n === "live" ? "Реальные сигналы (с фильтрами)" : `Бэктест ${q.data?.historyDays ?? 60} дней (с фильтрами)`}
             </button>
           ))}
         </div>
@@ -214,7 +206,7 @@ export default function SubBots() {
   const nhAll = nhDatasets(nh.data);
   const nhBestDs = nhAll.find((x) => x.name === "live") ?? nhAll.find((x) => x.name === "history") ?? nhAll[0] ?? null;
   const nhBest = bestNihilistVariant(nhBestDs);
-  const nhDsLabel = nhBestDs?.name === "live" ? "с фильтрами" : nhBestDs?.name === "history" ? `бэктест ${nh.data?.historyDays ?? 60} дн.` : "все сигналы, без фильтров";
+  const nhDsLabel = nhBestDs?.name === "live" ? "с фильтрами" : nhBestDs?.name === "history" ? `бэктест ${nh.data?.historyDays ?? 60} дн. с фильтрами` : "нет фильтрованного отчёта";
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <div className="grid gap-3 sm:grid-cols-2" data-testid="best-per-bot-summary">

@@ -60,13 +60,13 @@ type Stats = {
   n: number; open: number; winPct: number; stopPct: number; avg: number; sum: number; maxDd: number;
   half1: { n: number; avg: number | null }; half2: { n: number; avg: number | null };
 };
-type Group = "long_filtered" | "long_all" | "short";
+type Group = "long_filtered" | "short";
 type Report = {
   status: string; finishedAt: string | null; error: string | null; progress: { stage: string; done: number; total: number };
   datasets: Dataset[];
 };
-type Dataset = { name: "bot" | "live" | "history"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
-type NhResponse = { running: boolean; report: Report | null; historyDays: number; own?: Dataset & { calculatedAt: string | null }; sourceError?: string };
+type Dataset = { name: "live" | "history"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
+type NhResponse = { running: boolean; report: Report | null; historyDays: number; sourceError?: string };
 const sg = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v))}`;
 const tone = (v: number) => (v > 0 ? "text-success" : v < 0 ? "text-destructive" : "");
 const d8 = (s: string | null) => (s ? new Date(s).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
@@ -144,11 +144,9 @@ function BestPerBotSummary({ d, tab, onSelect }: { d: Status; tab: Source; onSel
   const nhDatasets = [
     ...(nhQ.data?.report?.datasets ?? []).filter((x) => x.name === "live"),
     ...(nhQ.data?.report?.datasets ?? []).filter((x) => x.name === "history"),
-    ...(nhQ.data?.own ? [nhQ.data.own] : []),
   ];
   const nhDs = nhDatasets[0] ?? null;
-  const nhLongGroup: Group = nhDs?.name === "bot" ? "long_all" : "long_filtered";
-  const nhSides: Array<[Group, string]> = [[nhLongGroup, nhDs?.name === "bot" ? "Лонги (без фильтров)" : "Лонги"], ["short", "Шорты"]];
+  const nhSides: Array<[Group, string]> = [["long_filtered", "Лонги (с фильтрами)"], ["short", "Шорты"]];
   let nhBest: { label: string; sideLabel: string; stats: Stats } | null = null;
   if (nhDs) {
     for (const [g, sideLabel] of nhSides) {
@@ -157,7 +155,7 @@ function BestPerBotSummary({ d, tab, onSelect }: { d: Status; tab: Source; onSel
       }
     }
   }
-  const nhDsTag = nhDs?.name === "live" ? "с фильтрами" : nhDs?.name === "history" ? `бэктест ${nhQ.data?.historyDays ?? 60} дн.` : "все сигналы, без фильтров";
+  const nhDsTag = nhDs?.name === "live" ? "с фильтрами" : nhDs?.name === "history" ? `бэктест ${nhQ.data?.historyDays ?? 60} дн.` : "—";
 
   const levOf = (famId: string) => d.btc.families.find((f) => f.id === famId)?.signalLeverage ?? 10;
   let btcBest: { label: string; sideLabel: string; n: number; marginSum: number; sumPct: number; from: string | null; to: string | null } | null = null;
@@ -308,7 +306,7 @@ function CabStrategies({ d }: { d: Status }) {
 
 function NihilistStrategies({ d }: { d: Status }) {
   const rep = useQuery({ queryKey: ["nihilist-report"], queryFn: () => api<NhResponse>("/journal/executor/nihilist-report"), refetchInterval: 15_000 });
-  // Prefer Nihilist's own filtered real-signals report; fall back to backtest, then raw received signals («bot»).
+  // Prefer Nihilist's filtered real-signals report; otherwise use its filtered backtest.
   const [ds, setDs] = useState<Dataset["name"]>("live");
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const run = useMutation({ mutationFn: () => api("/journal/executor/nihilist-report/run", { method: "POST" }), onSuccess: () => void rep.refetch(), onError: (e) => setMsg({ text: e instanceof ApiFailure ? e.message : "Не удалось запустить", bad: true }) });
@@ -316,14 +314,11 @@ function NihilistStrategies({ d }: { d: Status }) {
   const strategies = d.nihilist.strategies;
   const report = rep.data?.report ?? null;
   const running = Boolean(rep.data?.running) || report?.status === "running";
-  const own = rep.data?.own ?? null;
   const liveDs = (report?.datasets ?? []).find((x) => x.name === "live");
   const histDs = (report?.datasets ?? []).find((x) => x.name === "history");
-  const all: Dataset[] = [...(liveDs ? [liveDs] : []), ...(histDs ? [histDs] : []), ...(own ? [own] : [])];
+  const all: Dataset[] = [...(liveDs ? [liveDs] : []), ...(histDs ? [histDs] : [])];
   const dataset = all.find((x) => x.name === ds) ?? all[0] ?? null;
-  const sides: Array<[Group, string]> = dataset?.name === "bot"
-    ? [["long_all", "Лонги (без фильтров)"], ["short", "Шорты"]]
-    : [["long_filtered", "Лонги (с фильтрами)"], ["short", "Шорты"]];
+  const sides: Array<[Group, string]> = [["long_filtered", "Лонги (с фильтрами)"], ["short", "Шорты"]];
 
   const m = depositOf(d, d.nihilist.settings);
 
@@ -331,15 +326,14 @@ function NihilistStrategies({ d }: { d: Status }) {
     <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.nihilist}`} current={strategies.find((x) => x.id === current)?.label ?? current} message={msg}>
       {/* Owner 2026-11-16 */}
       <p className="border border-amber-400/50 bg-amber-400/10 p-3 text-xs">
-        Под каждой стратегией — результат при вашем размере сделки. «Реальные сигналы (с фильтрами)» и бэктест {rep.data?.historyDays ?? 60} дней считает {BOT_BRAND_NAMES.nihilist} с учётом статистических фильтров: для обновления нажмите «{report ? "Пересчитать" : "Посчитать результаты"}».
-        «Все сигналы (без фильтров)» — локальный расчёт по всему потоку полученных сигналов без фильтров.
+        Под каждой стратегией — результат при вашем размере сделки. Реальные сигналы и бэктест считает {BOT_BRAND_NAMES.nihilist} с учётом статистических фильтров: для обновления нажмите «{report ? "Пересчитать" : "Посчитать результаты"}».
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <div className="grid grid-cols-1 border border-border sm:inline-grid sm:grid-cols-3">
-          {(["live", "history", "bot"] as const).map((n) => (
+          {(["live", "history"] as const).map((n) => (
             <button key={n} type="button" aria-pressed={dataset?.name === n} onClick={() => setDs(n)} disabled={!all.some((x) => x.name === n)}
               className={`min-h-10 px-3 text-xs font-bold disabled:opacity-40 ${dataset?.name === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
-              {n === "live" ? "Реальные сигналы (с фильтрами)" : n === "history" ? `Бэктест ${rep.data?.historyDays ?? 60} дней` : "Все сигналы (без фильтров)"}
+              {n === "live" ? "Реальные сигналы (с фильтрами)" : `Бэктест ${rep.data?.historyDays ?? 60} дней (с фильтрами)`}
             </button>
           ))}
         </div>
@@ -358,9 +352,7 @@ function NihilistStrategies({ d }: { d: Status }) {
       </div>
       {dataset && (
         <p className="text-xs text-muted-foreground">
-          {dataset.name === "bot"
-            ? `Все сигналы ${BOT_BRAND_NAMES.nihilist} без статистических фильтров (последние 180 дней): бот сам ведёт каждый полученный сигнал на 5-минутных свечах BingX, обновлено ${d8(own?.calculatedAt ?? null)}`
-            : dataset.name === "history" ? `Бэктест с фильтрами: правила ${BOT_BRAND_NAMES.nihilist} на истории всех пар BingX` : `Реальные сигналы ${BOT_BRAND_NAMES.nihilist} с учётом статистических фильтров`}, {d8(dataset.from)} — {d8(dataset.to)}.
+          {dataset.name === "history" ? `Бэктест с фильтрами: правила ${BOT_BRAND_NAMES.nihilist} на истории всех пар BingX` : `Реальные сигналы ${BOT_BRAND_NAMES.nihilist} с учётом статистических фильтров`}, {d8(dataset.from)} — {d8(dataset.to)}.
           Депозит — прирост при вашем размере сделки ({m.size}, плечо {LEVERAGE}x), с комиссиями, без реинвеста.
         </p>
       )}

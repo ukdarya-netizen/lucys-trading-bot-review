@@ -244,19 +244,16 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
                   const all = nhDatasets(nhRep.data);
                   const live = all.find((x) => x.name === "live") ?? null;
                   const hist = all.find((x) => x.name === "history") ?? null;
-                  const raw = !live ? all.find((x) => x.name === "bot") ?? null : null;
                   const line = (d: typeof live) => {
                     if (!d) return undefined;
-                    const group = side === "long" ? (d.name === "bot" ? "long_all" : "long_filtered") : "short";
+                    const group = side === "long" ? "long_filtered" : "short";
                     return d.groups?.[group]?.find((x) => x.id === strategy)?.stats;
                   };
-                  if (!live && !hist && !raw) return null;
+                  if (!live && !hist) return null;
                   return (
                     <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
                       {live && <><span className="block text-muted-foreground">Реальные сигналы (с фильтрами) {d8(live.from)} — {d8(live.to)}</span>
                         <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(live)} m={m} /></>}
-                      {raw && <><span className="block text-muted-foreground">Все сигналы (без фильтров) {d8(raw.from)} — {d8(raw.to)}</span>
-                        <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(raw)} m={m} /></>}
                       {hist && <><span className="block pt-1 text-muted-foreground">Бэктест {d8(hist.from)} — {d8(hist.to)}</span>
                         <ResultLine name={side === "long" ? "Лонги" : "Шорты"} s={line(hist)} m={m} /></>}
                     </span>

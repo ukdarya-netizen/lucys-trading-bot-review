@@ -12,7 +12,7 @@ import { ownerBotEquity } from "../executor/index";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
-import { cabReportFor, nihilistReportWithOwn } from "./executor";
+import { cabReportFor, nihilistReport } from "./executor";
 import { nihilistStrategies, nihilistStrategy } from "../executor/plan";
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 
@@ -370,7 +370,7 @@ router.get("/me/bot-report/nihilist", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const row = await subscriberFor(req);
   if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-  const out = await nihilistReportWithOwn();
+  const out = await nihilistReport();
   res.status(out.status).json(out.body);
 });
 

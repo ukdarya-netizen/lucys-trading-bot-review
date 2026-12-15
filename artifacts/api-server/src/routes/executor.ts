@@ -13,7 +13,7 @@ import { CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingContr
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 import { telegramSender } from "../executor/telegram";
 import { getSourceSettings, type SourceSettings } from "../executor/store";
-import { getResult, ownCabReport, ownNihilistDataset, putResult } from "../executor/strategy-results";
+import { getResult, ownCabReport, putResult } from "../executor/strategy-results";
 import { getSecurityHealth } from "../lib/security-monitor";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
@@ -239,8 +239,8 @@ export async function cached(key: string, out: { status: number; body: any }, go
   return { status: 200, body: { ...last.body, staleAt: new Date(last.at).toISOString(), staleError: out.body?.error?.message ?? "нет ответа" } };
 }
 const hasDatasets = (b: any) => Array.isArray(b?.report?.datasets) && b.report.datasets.length > 0;
-/** Nihilist's report + the bot's own results on the Nihilist signals it received (dataset «bot»). */
-export async function nihilistReportWithOwn(): Promise<{ status: number; body: any }> {
+/** Nihilist's report with its filtered live and history datasets; no local unfiltered signal simulation. */
+export async function nihilistReport(): Promise<{ status: number; body: any }> {
   const live = await nihilistCall("/api/trading/strategy-report", "GET");
   let src = live;
   if (live.status === 200 && !hasDatasets(live.body)) {
@@ -248,9 +248,8 @@ export async function nihilistReportWithOwn(): Promise<{ status: number; body: a
     const last = await getResult<{ at: number; body: any }>("src:nihilist").catch(() => null);
     if (last && hasDatasets(last.body)) src = { status: 200, body: { ...live.body, report: { ...(live.body.report ?? last.body.report), datasets: last.body.report.datasets, finishedAt: last.body.report.finishedAt } } };
   } else src = await cached("src:nihilist", live, hasDatasets);
-  const own = await ownNihilistDataset();
   const body = src.status === 200 ? src.body : { running: false, report: null, historyDays: 60, sourceError: src.body?.error?.message ?? "Нигилист не ответил" };
-  return { status: 200, body: { ...body, own } };
+  return { status: 200, body };
 }
 // Nihilist's strategy report, read from Nihilist with the trading token (owner 2026-11-03).
 function nihilistBase(): string | null {
@@ -272,7 +271,7 @@ export async function nihilistCall(path: string, method: "GET" | "POST") {
 }
 router.get("/journal/executor/nihilist-report", requireJournalSession, requireJournalOwner, async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  const out = await nihilistReportWithOwn();
+  const out = await nihilistReport();
   res.status(out.status).json(out.body);
 });
 router.post("/journal/executor/nihilist-report/run", requireJournalSession, requireJournalOwner, async (_req, res) => {

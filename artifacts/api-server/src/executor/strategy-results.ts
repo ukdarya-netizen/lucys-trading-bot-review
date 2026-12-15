@@ -2,19 +2,17 @@
  * Strategy results computed by the trading bot itself (owner 2026-11-16: «все стратегии пустые … они должны
  * находиться там на постоянной основе»; «почему пересчёт должен зависеть от других ботов?»).
  *
- * Every signal the bot received from CAB and Nihilist (ex_inbox) is led by every strategy the bot offers for
- * that source, on BingX 5-minute candles, with the commands the source sent to the bot (received times):
+ * Every eligible CAB signal the bot received (ex_inbox) is led by every CAB strategy on BingX 5-minute candles,
+ * with the commands CAB sent to the bot (received times). Nihilist strategy reports come from Nihilist's
+ * filtered report and are not recalculated here from its unfiltered signal stream:
  *  - entry: close of the 5m candle in which the bot received the signal; the stop of the signal;
  *  - inside a candle the stop is checked first, then the take; a stop moved by the source or by the bot's own
  *    management (break-even, trailing) works from the next candle; a command acts at the close of its candle;
  *  - CAB: «как CAB» — CAB's stop moves, closes and cancellations; +5 / +8 / +10 % — the same plus a take;
- *  - Nihilist: «как Нигилист» — its stop moves, closes and cancellations; the bot's own ways (plan.ts manageStep:
- *    break-even, partial, trailing, take) with Nihilist's holding time; Nihilist's close at the end of the
- *    holding time, its cancellations and its stop moves that tighten the stop apply to every way (as engine.ts);
  *  - fee 0.1 % of the price per round trip.
- * Results are kept in ex_strategy_results: a closed signal is final and never recalculated; open ones are
- * recalculated every 15 minutes (production only — dev makes no BingX calls). Nothing depends on CAB or
- * Nihilist being reachable.
+ * CAB results are kept in ex_strategy_results: a closed signal is final and never recalculated; open ones are
+ * recalculated every 15 minutes (production only — dev makes no BingX calls). The calculations use ingested CAB
+ * signals and commands; they do not fetch CAB or Nihilist reports.
  */
 import { pool } from "@workspace/db";
 import { HOSTS, mapSymbol, exSymbol } from "./bingx";
@@ -194,7 +192,7 @@ function signalOf(id: string, body: any, receivedAt: number): SimSignal | null {
     ref: Number.isFinite(num(body?.referencePrice ?? body?.entryPrice)) && num(body?.referencePrice ?? body?.entryPrice) > 0 ? num(body?.referencePrice ?? body?.entryPrice) : null,
   };
 }
-const included = (s: SimSignal) => s.source === "nihilist" || (s.symbol !== "BTCUSDT" && CAB_PATTERNS.includes(s.pattern ?? ""));
+const included = (s: SimSignal) => s.source === "cab" && s.symbol !== "BTCUSDT" && CAB_PATTERNS.includes(s.pattern ?? "");
 
 let passRunning = false;
 /** One pass: every received signal without a final result is (re)calculated. */
@@ -206,7 +204,7 @@ export async function runStrategyResultsPass(log: (m: string, e?: unknown) => vo
     await ensureResultsTable();
     const sigs = await pool.query<{ source_signal_id: string; body: any; received_at: Date }>(
       `SELECT i.source_signal_id, i.body, i.received_at FROM ex_inbox i
-        WHERE i.kind = 'signal' AND (i.source_signal_id LIKE 'cab-signal-%' OR i.source_signal_id LIKE 'nh-signal-%')
+        WHERE i.kind = 'signal' AND i.source_signal_id LIKE 'cab-signal-%'
           AND NOT EXISTS (SELECT 1 FROM ex_strategy_results r WHERE r.key = 'sig:' || i.source_signal_id AND (r.body->>'final')::boolean)
         ORDER BY i.id`);
     if (!sigs.rows.length) return { done, failed };
@@ -335,18 +333,4 @@ export async function ownCabReport(daysRaw: unknown) {
   }
   const closed = list.filter((s) => s.ways.follow_cab?.status === "closed").length;
   return { own: true, days, ...span(list), signals: list.length, trades: closed, exits: bucket(list, ids, () => true), byPattern, calculatedAt: await lastPass() };
-}
-
-/** Nihilist: one dataset «bot» (all received signals, unfiltered, last 180 days). */
-export async function ownNihilistDataset() {
-  const list = await storedFor("nihilist", 180);
-  const ms = nihilistStrategies();
-  const ids = ms.map((m) => m.id);
-  const longs = bucket(list, ids, (s) => s.signal.side === "long");
-  const shorts = bucket(list, ids, (s) => s.signal.side === "short");
-  const grp = (b: Record<string, Stats>) => ms.map((m) => ({ id: m.id, label: m.label, stats: b[m.id]! }));
-  return {
-    name: "bot" as const, ...span(list), trades: list.filter((s) => s.ways.source?.status === "closed").length,
-    groups: { long_all: grp(longs), short: grp(shorts) }, calculatedAt: await lastPass(),
-  };
 }
