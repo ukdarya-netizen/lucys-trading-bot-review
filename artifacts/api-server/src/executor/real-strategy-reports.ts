@@ -15,6 +15,7 @@ type TradeRow = {
   take_pct: number | null;
   mgmt: string | null;
   pnl_pct: number | null;
+  peak_pct: number | null;
   close_reason: string | null;
   opened_at: Date | null;
   closed_at: Date | null;
@@ -66,15 +67,18 @@ function realStats(rows: RealRow[], open = 0): Stats {
   };
 }
 
-function toRealRow(t: TradeRow): RealRow {
+function toRealRow(t: TradeRow, takePct: number | null = null): RealRow {
   const openedAt = (t.opened_at ?? t.received_at).getTime();
   const closedAt = (t.closed_at ?? t.opened_at ?? t.received_at).getTime();
   const reason = (t.close_reason ?? "").toLowerCase();
+  const actual = Number(t.pnl_pct);
+  const reached = Math.max(Number(t.peak_pct ?? 0), actual);
+  const hitTake = takePct !== null && reached >= takePct;
   return {
-    pnlPct: Number(t.pnl_pct),
+    pnlPct: hitTake ? takePct : actual,
     openedAt,
     closedAt,
-    stopHit: reason === "stop" || reason === "stop_loss",
+    stopHit: !hitTake && (reason === "stop" || reason === "stop_loss"),
   };
 }
 
@@ -97,7 +101,7 @@ async function fetchRealTrades(source: "cab" | "nihilist" | "btc", days: number 
     where += ` AND coalesce(closed_at, opened_at, received_at) >= $${params.length}`;
   }
   const q = await pool.query<TradeRow>(
-    `SELECT symbol, side, pattern, status, take_pct, mgmt, pnl_pct, close_reason, opened_at, closed_at, received_at
+    `SELECT symbol, side, pattern, status, take_pct, mgmt, pnl_pct, peak_pct, close_reason, opened_at, closed_at, received_at
        FROM ex_trades ${where}
        ORDER BY coalesce(closed_at, opened_at, received_at) ASC`,
     params,
@@ -105,20 +109,14 @@ async function fetchRealTrades(source: "cab" | "nihilist" | "btc", days: number 
   return q.rows;
 }
 
-function cabStrategyOf(t: TradeRow): string {
-  if (t.take_pct === 5) return "take5";
-  if (t.take_pct === 8) return "take8";
-  if (t.take_pct === 10) return "take10";
-  return "follow_cab";
-}
-
-function nihilistStrategyOf(t: TradeRow, validIds: Set<string>): string {
-  if (t.mgmt && validIds.has(t.mgmt)) return t.mgmt;
-  if (t.take_pct === 5) return "take5";
-  if (t.take_pct === 10) return "take10";
-  if (t.take_pct === 15) return "take15";
-  return "source";
-}
+const TAKE_OF: Record<string, number | null> = {
+  follow_cab: null,
+  source: null,
+  take5: 5,
+  take8: 8,
+  take10: 10,
+  take15: 15,
+};
 
 export async function realCabReport(daysRaw: unknown) {
   const days = parseDays(daysRaw);
@@ -127,7 +125,8 @@ export async function realCabReport(daysRaw: unknown) {
   const groupByWay = (subset: TradeRow[]) => {
     const out: Record<string, Stats> = {};
     for (const id of ids) {
-      out[id] = realStats(subset.filter((t) => cabStrategyOf(t) === id).map(toRealRow));
+      const takePct = TAKE_OF[id] ?? null;
+      out[id] = realStats(subset.map((t) => toRealRow(t, takePct)));
     }
     return out;
   };
@@ -153,14 +152,16 @@ export async function realNihilistReport(daysRaw: unknown = 180) {
   const days = parseDays(daysRaw);
   const rows = await fetchRealTrades("nihilist", days);
   const ms = nihilistStrategies();
-  const validIds = new Set(ms.map((m) => m.id));
   const grp = (side: "long" | "short" | "all") => {
     const sideRows = side === "all" ? rows : rows.filter((r) => r.side === side);
-    return ms.map((m) => ({
-      id: m.id,
-      label: m.label,
-      stats: realStats(sideRows.filter((t) => nihilistStrategyOf(t, validIds) === m.id).map(toRealRow)),
-    }));
+    return ms.map((m) => {
+      const takePct = TAKE_OF[m.id] ?? null;
+      return {
+        id: m.id,
+        label: m.label,
+        stats: realStats(sideRows.map((t) => toRealRow(t, takePct))),
+      };
+    });
   };
   const nowIso = new Date().toISOString();
   const datasets = rows.length
