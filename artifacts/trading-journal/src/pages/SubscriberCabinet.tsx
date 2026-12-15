@@ -406,8 +406,7 @@ function TradingStep({ sub, readiness, onChanged }: { sub: Subscription; readine
           <Play className="h-4 w-4" /> Старт
         </button>
       )}
-      {!sub.tradingEnabled && (
-        <div className="mt-4 space-y-3 border border-border bg-background p-4" data-testid="trading-readiness">
+      <div className="mt-4 space-y-3 border border-border bg-background p-4" data-testid="trading-readiness">
           <h3 className="text-sm font-bold">Проверка перед стартом</h3>
           <ul className="space-y-3">
             {readiness.checks.map((check) => (
@@ -429,8 +428,7 @@ function TradingStep({ sub, readiness, onChanged }: { sub: Subscription; readine
               Все проверки пройдены. После старта бот ждёт новые сигналы из выбранных источников.
             </p>
           )}
-        </div>
-      )}
+      </div>
       <p className="mt-4 text-xs text-muted-foreground">
         {sub.tradingAccount === "real"
           ? <b className="text-destructive">Торговля идёт на РЕАЛЬНОМ счёте BingX. </b>

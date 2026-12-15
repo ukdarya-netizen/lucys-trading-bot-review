@@ -163,10 +163,21 @@ async function subscriberTradingReadiness(row: Row) {
       : "Торговля станет доступна после одобрения заявки.");
   const hasSavedKey = Boolean(row.api_key_encrypted && row.api_secret_encrypted);
   const keyVerified = Boolean(row.api_key_verified_at);
-  add("api_key", "Ключ BingX", hasSavedKey && keyVerified,
+  let keyReadable = false;
+  if (hasSavedKey && keysConfigured) {
+    try {
+      keyReadable = Boolean(
+        decryptSecret(row.api_key_encrypted as string) &&
+        decryptSecret(row.api_secret_encrypted as string),
+      );
+    } catch { /* the UI reports that the encrypted key must be saved again */ }
+  }
+  add("api_key", "Ключ BingX", hasSavedKey && keyVerified && keyReadable,
     !hasSavedKey ? "Добавьте API Key и Secret на шаге 2."
-      : !keyVerified ? "Проверьте и сохраните ключ на шаге 2."
-        : "Ключ сохранён и проверен; значения ключей скрыты.");
+      : !keysConfigured ? "Хранилище ключа не настроено; сообщите владельцу."
+        : !keyReadable ? "Сохранённый ключ не читается. Удалите его и сохраните заново на шаге 2."
+          : !keyVerified ? "Ключ не прошёл проверку; смотрите ошибку в шаге 2."
+            : "Ключ сохранён, проверен и доступен исполнителю; значения скрыты.");
 
   const account = subscriberAccount(row);
   if (account === "real") {
