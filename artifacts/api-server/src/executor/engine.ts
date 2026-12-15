@@ -140,7 +140,11 @@ export function createExecutor(deps: {
   const say = async (rt: Runtime, text: string) => {
     const sends: Promise<unknown>[] = [deps.send(text).catch(() => undefined)];
     if (rt.acct.subscriberId !== null && deps.notifyAccount) {
-      sends.push(deps.notifyAccount(rt.acct, text).catch((error) => log("executor: subscriber Telegram notice failed", error)));
+      const safeText = text.replace(
+        /((?:api[_ -]?(?:key|secret)|(?:access[_ -]?)?token|secret|signature|authorization)\s*[:=]\s*["']?)[^\s,;"']+/gi,
+        "$1[hidden]",
+      );
+      sends.push(deps.notifyAccount(rt.acct, safeText).catch(() => log("executor: subscriber Telegram notice failed")));
     }
     await Promise.all(sends);
   };

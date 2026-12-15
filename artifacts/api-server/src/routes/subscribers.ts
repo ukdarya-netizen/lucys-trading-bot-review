@@ -447,7 +447,7 @@ router.post("/me/api-key", async (req, res) => {
   notifyOwner(row, [`Ключ BingX сохранён (••••${apiKey.slice(-4)}).`,
     `Демо-счёт: ключ подходит. Реальный счёт: ${realOk ? "ключ подходит" : "ключ НЕ принят"}.`]);
   await notifySubscriber(row, [
-    `✅ Ключ BingX сохранён и проверен (••••${apiKey.slice(-4)}).`,
+    "✅ Ключ BingX сохранён и проверен.",
     `VST: ключ подходит. REAL: ${realOk ? "ключ подходит" : "ключ не подтверждён"}.`,
   ], req);
   res.json({ verified: true, balanceVst: vst?.balance ?? vst?.equity ?? null, balanceReal, realVerified: realOk });
@@ -892,7 +892,7 @@ router.post("/journal/subscribers/:id/sources", requireJournalSession, requireJo
     return refuse(res, 409, "subscription_not_editable", "Доступ можно менять только для новой заявки или одобренной подписки");
   }
 
-  const row = updated.rows[0] as { id: number; trade_sources: string };
+  const row = updated.rows[0] as Row;
   const sourceText = String(row.trade_sources).split(",").filter(Boolean)
     .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
   await notifySubscriber(row as Row, [`📡 Владелец обновил доступные источники торговли: ${sourceText || "нет"}.`], req);

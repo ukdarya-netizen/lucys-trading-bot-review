@@ -222,7 +222,7 @@ export function createSubscriberTradingManager({
     if (!legacyOwnerSent && ownerChat) recipients.set(String(ownerChat), subscriberTelegramLabel(sub));
     if (subscriberChat) recipients.set(subscriberChat, "");
 
-    if (!token) return;
+    if (!token || (!recipients.size && !legacyOwnerSent)) return;
     const recipientKey = `${sub.id}:${key}`;
     const sent = deliveredTo.get(recipientKey) ?? new Set();
     let failed = false;
