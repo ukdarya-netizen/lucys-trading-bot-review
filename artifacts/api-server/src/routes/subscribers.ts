@@ -751,10 +751,12 @@ router.post("/me/trading", async (req, res) => {
         .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
       const strategy = subscriberTradingStrategy(row);
       await notifySubscriber(row, [
-        `▶️ Запрос на запуск принят · ${account === "real" ? "REAL" : "VST"}.`,
+        `▶️ Торговля запущена · ${account === "real" ? "REAL" : "VST"}.`,
         `Источники: ${sources || "—"}.`,
-        `Стратегия CAB: ${strategy ? describeTradingStrategy(strategy) : "—"}.`,
-        "Бот пришлёт отдельное сообщение, когда торговый поток действительно запустится или если запуск завершится ошибкой.",
+        ...(String(row.trade_sources ?? "cab").split(",").includes("cab")
+          ? [`Стратегия CAB: ${strategy ? describeTradingStrategy(strategy) : "—"}.`]
+          : []),
+        "Бот подключит счёт в течение ~20 секунд и будет присылать уведомления об открытии, переносе стопа, частичном закрытии и закрытии новых сделок.",
       ], req);
     }
   } else {
