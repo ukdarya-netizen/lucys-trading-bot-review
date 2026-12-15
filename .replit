@@ -23,13 +23,16 @@ timeoutMs = 20000
 
 [userenv.shared]
 EXECUTOR_OWNER_VST = "0"
-EXECUTOR_SUBSCRIBERS = "0"
 EXECUTOR_V2 = "1"
 SUBSCRIBER_BOT_IN_DEV = "0"
 NIHILIST_POSITION_SYNC_URL = "https://crypto-nihillyst.replit.app/api/trading/position-sync"
 
 [userenv.production]
 BTC_POSITION_SYNC_URL = "https://bitcoin-margin-master.replit.app/api/trading/position-sync"
+EXECUTOR_SUBSCRIBERS = "1"
+
+[userenv.development]
+EXECUTOR_SUBSCRIBERS = "0"
 
 [nix]
 channel = "stable-25_05"
