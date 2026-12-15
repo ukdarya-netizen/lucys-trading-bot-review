@@ -6,8 +6,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BotBrand, BOT_BRAND_NAMES, type BotSource } from "@/components/BotBrand";
-import { api, type PositionSettings } from "@/lib/subscriber-api";
-import { useSubscription } from "./shared";
+import { api } from "@/lib/subscriber-api";
 
 type Stats = {
   n: number; open: number; winPct: number; stopPct: number; avg: number; sum: number; maxDd: number;
@@ -36,18 +35,6 @@ const fmt = (v: number, d = 1) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs
 const tone = (v: number | null) => (v === null ? "" : v > 0 ? "text-success" : v < 0 ? "text-destructive" : "");
 const d8 = (s: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit" }) : "—");
 
-/** A price move in % → the subscriber's result: % of deposit (size in %) or USDT (fixed size). */
-export function money(ps: PositionSettings | undefined, account: "vst" | "real") {
-  const lev = ps?.leverage ?? 10;
-  if (!ps || ps.allocationMode === "percent") {
-    const share = (ps?.allocationValue ?? 1) / 100;
-    return { label: `% депозита`, of: (pricePct: number) => pricePct * lev * share, unit: "%", size: `${ps?.allocationValue ?? 1}% от баланса · ${lev}x` };
-  }
-  const asset = account === "real" ? "USDT" : "VST";
-  return { label: asset, of: (pricePct: number) => (pricePct / 100) * ps.allocationValue * lev, unit: ` ${asset}`, size: `${ps.allocationValue} ${asset} · ${lev}x` };
-}
-export type Money = ReturnType<typeof money>;
-
 export function useCabReport(days: number) {
   return useQuery({ queryKey: ["me-bot-cab", days], queryFn: () => api<CabReport>(`/me/bot-report/cab${days ? `?days=${days}` : ""}`), refetchInterval: 300_000 });
 }
@@ -55,43 +42,41 @@ export function useNihilistReport() {
   return useQuery({ queryKey: ["me-bot-nihilist"], queryFn: () => api<NhResponse>("/me/bot-report/nihilist"), refetchInterval: 60_000 });
 }
 
-/** One line of results inside a strategy card of the cabinet (owner 2026-11-06: choose by the numbers). */
-export function ResultLine({ name, s, m }: { name: string; s: Stats | undefined; m: Money }) {
+/** One line of results inside a strategy card of the cabinet — clean price movement %. */
+export function ResultLine({ name, s }: { name: string; s: Stats | undefined }) {
   if (!s || !s.n) return <span className="block text-muted-foreground">{name}: сделок нет</span>;
-  const res = m.of(s.sum), avg = m.of(s.avg), dd = m.of(s.maxDd);
   return (
     <span className="block tabular">
-      <b>{name}</b> · {s.n} сделок · в плюс {Math.round(s.winPct)}% · результат <b className={tone(res)}>{fmt(res)}{m.unit}</b>
-      {" "}· среднее/сделку <b className={tone(avg)}>{fmt(avg)}{m.unit}</b>
-      {" "}· просадка <span className="text-destructive">−{Math.abs(dd).toLocaleString("ru-RU", { maximumFractionDigits: 1 })}{m.unit}</span>
+      <b>{name}</b> · {s.n} сделок · в плюс {Math.round(s.winPct)}% · результат <b className={tone(s.sum)}>{fmt(s.sum)}%</b>
+      {" "}· среднее/сделку <b className={tone(s.avg)}>{fmt(s.avg)}%</b>
+      {" "}· просадка <span className="text-destructive">−{Math.abs(s.maxDd).toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%</span>
     </span>
   );
 }
 export { CAB_EXITS, CAB_PATTERNS, PERIODS as CAB_PERIODS, d8 };
 
-function Row({ name, s, m, showAverage = false }: { name: string; s: Stats | undefined; m: Money; showAverage?: boolean }) {
+function Row({ name, s, showAverage = false }: { name: string; s: Stats | undefined; showAverage?: boolean }) {
   if (!s || !s.n) return <tr className="border-t border-border"><td className="py-2 pr-2 font-bold">{name}</td><td colSpan={showAverage ? 5 : 4} className="py-2 text-muted-foreground">сделок нет</td></tr>;
-  const res = m.of(s.sum), avg = m.of(s.avg), dd = m.of(s.maxDd);
   return (
     <tr className="border-t border-border tabular">
       <td className="py-2 pr-2 font-bold">{name}</td>
       <td className="py-2 pr-2 text-right">{s.n}</td>
       <td className="py-2 pr-2 text-right">{Math.round(s.winPct)}%</td>
-      <td className={`py-2 pr-2 text-right font-bold ${tone(res)}`}>{fmt(res)}{m.unit}</td>
-      {showAverage && <td className={`py-2 pr-2 text-right ${tone(avg)}`}>{fmt(avg)}{m.unit}</td>}
-      <td className="py-2 pr-2 text-right text-destructive">{dd ? `−${Math.abs(dd).toLocaleString("ru-RU", { maximumFractionDigits: 1 })}${m.unit}` : "—"}</td>
+      <td className={`py-2 pr-2 text-right font-bold ${tone(s.sum)}`}>{fmt(s.sum)}%</td>
+      {showAverage && <td className={`py-2 pr-2 text-right ${tone(s.avg)}`}>{fmt(s.avg)}%</td>}
+      <td className="py-2 pr-2 text-right text-destructive">{s.maxDd ? `−${Math.abs(s.maxDd).toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%` : "—"}</td>
     </tr>
   );
 }
-function Table({ children, m, showAverage = false }: { children: React.ReactNode; m: Money; showAverage?: boolean }) {
+function Table({ children, showAverage = false }: { children: React.ReactNode; showAverage?: boolean }) {
   return (
     <div className="overflow-x-auto border border-border bg-card px-3">
       <table className={`w-full ${showAverage ? "min-w-[600px]" : "min-w-[480px]"} text-xs`}>
         <thead><tr className="text-muted-foreground">
           <th className="py-2 pr-2 text-left font-normal">Как вести</th><th className="py-2 pr-2 text-right font-normal">Сделок</th>
-          <th className="py-2 pr-2 text-right font-normal">В плюс</th><th className="py-2 pr-2 text-right font-normal">Результат, {m.label}</th>
-          {showAverage && <th className="py-2 pr-2 text-right font-normal">Среднее/сделку, {m.label}</th>}
-          <th className="py-2 text-right font-normal">Просадка</th>
+          <th className="py-2 pr-2 text-right font-normal">В плюс</th><th className="py-2 pr-2 text-right font-normal">Результат, %</th>
+          {showAverage && <th className="py-2 pr-2 text-right font-normal">Среднее/сделку, %</th>}
+          <th className="py-2 text-right font-normal">Просадка, %</th>
         </tr></thead>
         <tbody>{children}</tbody>
       </table>
@@ -104,7 +89,7 @@ function Fail({ q }: { q: { isLoading: boolean; error: unknown } }) {
   return null;
 }
 
-function Cab({ m }: { m: Money }) {
+function Cab() {
   const [days, setDays] = useState(180);
   const q = useCabReport(days);
   const r = q.data;
@@ -122,12 +107,12 @@ function Cab({ m }: { m: Money }) {
       <Fail q={q} />
       {r && (
         <>
-          <Table m={m} showAverage>{CAB_EXITS.map(([id, name]) => <Row key={id} name={name} s={r.exits?.[id]} m={m} showAverage />)}</Table>
+          <Table showAverage>{CAB_EXITS.map(([id, name]) => <Row key={id} name={name} s={r.exits?.[id]} showAverage />)}</Table>
           <h3 className="pt-2 text-sm font-bold">По паттернам</h3>
           {CAB_PATTERNS.map(([pid, pname]) => (
             <div key={pid} className="space-y-1">
               <p className="text-xs font-bold">{pname}</p>
-              <Table m={m} showAverage>{CAB_EXITS.map(([id, name]) => <Row key={id} name={name} s={r.byPattern?.[pid]?.[id]} m={m} showAverage />)}</Table>
+              <Table showAverage>{CAB_EXITS.map(([id, name]) => <Row key={id} name={name} s={r.byPattern?.[pid]?.[id]} showAverage />)}</Table>
             </div>
           ))}
         </>
@@ -157,7 +142,7 @@ function bestNihilistVariant(ds: NhDataset | null) {
   return best;
 }
 
-function Nihilist({ m }: { m: Money }) {
+function Nihilist() {
   const q = useNihilistReport();
   const dataset = nhDatasets(q.data)[0] ?? null;
   const rows = dataset?.groups?.all ?? [];
@@ -170,15 +155,13 @@ function Nihilist({ m }: { m: Money }) {
       )}
       <Fail q={q} />
       {q.data && !dataset && <p className="border border-border bg-card p-4 text-sm text-muted-foreground">Закрытых реальных сделок за последние 180 дней пока нет.</p>}
-      {dataset && <Table m={m}>{rows.map((item) => <Row key={item.id} name={item.label} s={item.stats} m={m} />)}</Table>}
+      {dataset && <Table>{rows.map((item) => <Row key={item.id} name={item.label} s={item.stats} />)}</Table>}
     </div>
   );
 }
 
 export default function SubBots() {
-  const sub = useSubscription().data?.subscription;
   const [tab, setTab] = useState<BotSource>("cab");
-  const m = money(sub?.positionSettings, sub?.tradingAccount ?? "vst");
   const cab180 = useCabReport(180);
   const nh = useNihilistReport();
   const cabBest = bestCabVariant(cab180.data);
@@ -195,7 +178,7 @@ export default function SubBots() {
             <>
               <span className="mt-1 block text-sm font-bold">{cabBest.label}</span>
               <span className="mt-1 block text-xs tabular">
-                итог <b className={tone(m.of(cabBest.stats.sum))}>{fmt(m.of(cabBest.stats.sum))}{m.unit}</b> · {cabBest.stats.n} сделок · {d8(cab180.data?.from ?? null)} — {d8(cab180.data?.to ?? null)}
+                итог <b className={tone(cabBest.stats.sum)}>{fmt(cabBest.stats.sum)}%</b> · {cabBest.stats.n} сделок · {d8(cab180.data?.from ?? null)} — {d8(cab180.data?.to ?? null)}
               </span>
             </>
           ) : (
@@ -209,7 +192,7 @@ export default function SubBots() {
             <>
               <span className="mt-1 block text-sm font-bold">{nhBest.label}</span>
               <span className="mt-1 block text-xs tabular">
-                итог <b className={tone(m.of(nhBest.stats.sum))}>{fmt(m.of(nhBest.stats.sum))}{m.unit}</b> · {nhBest.stats.n} сделок · {d8(nhBestDs.from)} — {d8(nhBestDs.to)}
+                итог <b className={tone(nhBest.stats.sum)}>{fmt(nhBest.stats.sum)}%</b> · {nhBest.stats.n} сделок · {d8(nhBestDs.from)} — {d8(nhBestDs.to)}
               </span>
             </>
           ) : (
@@ -226,10 +209,10 @@ export default function SubBots() {
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        Только фактические закрытые сделки бота на счёте REAL, пересчитанные на ваш размер ({m.size}), без реинвеста.
+        Только фактические закрытые сделки бота на счёте REAL. Все показатели — в % чистого движения цены (без плеча и без пересчёта в валюту).
         Это описание прошлых сделок, не прогноз.
       </p>
-      {tab === "cab" ? <Cab m={m} /> : <Nihilist m={m} />}
+      {tab === "cab" ? <Cab /> : <Nihilist />}
     </div>
   );
 }

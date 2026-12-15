@@ -196,20 +196,19 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
   const q = useQuery({ queryKey: ["btcmm-report"], queryFn: () => api<Report>("/journal/executor/btcmm-report"), refetchInterval: 5 * 60_000 });
   const [fam, setFam] = useState("all");
   const r = q.data;
-  const lev = (id: string) => families.find((f) => f.id === id)?.signalLeverage ?? 10;
   const line = (wayId: string) => {
     const gs = (r?.groups ?? []).filter((g) => fam === "all" || g.family === fam);
-    let n = 0, pending = 0, wins = 0, be = 0, sum = 0, marginSum = 0;
+    let n = 0, pending = 0, wins = 0, be = 0, sum = 0;
     for (const g of gs) {
       const c = g.ways[wayId];
       if (!c) continue;
-      n += c.n; pending += c.pending; wins += c.wins; be += c.breakeven; sum += c.sumPct; marginSum += c.sumPct * lev(g.family);
+      n += c.n; pending += c.pending; wins += c.wins; be += c.breakeven; sum += c.sumPct;
     }
     if (!n) return <span className="block text-muted-foreground">Итого: закрытых сделок нет{pending ? ` · в пути ${pending}` : ""}</span>;
     return (
       <span className="block tabular">
         <b>Итого</b> · {n} сделок{pending ? ` (+${pending} в пути)` : ""} · в плюс {Math.round((wins / n) * 100)}%{be ? ` · б/у ${be}` : ""}
-        {" "}· результат <b className={tone(marginSum)}>{pct(marginSum)}</b> маржи <span className="text-muted-foreground">({pct(sum)} цены)</span>
+        {" "}· результат <b className={tone(sum)}>{pct(sum)}</b>
       </span>
     );
   };
@@ -222,8 +221,7 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
       {r?.staleError && <p className="text-xs text-destructive">{BOT_BRAND_NAMES.btc} сейчас не отвечает ({r.staleError}) — показан расчёт от {new Date(r.staleAt ?? r.asOf).toLocaleString("ru-RU", { timeZone: "Europe/Samara" })}.</p>}
       {r && (
         <p className="text-xs text-muted-foreground">
-          Только фактические закрытые сделки {BOT_BRAND_NAMES.btc} на счёте REAL за последние 180 дней (без виртуальных расчётов). Результат — сумма по сделкам в % маржи при плече сигнала
-          (1D x10, 4h и каскад x20), в скобках — в % цены.
+          Только фактические закрытые сделки {BOT_BRAND_NAMES.btc} на счёте REAL за последние 180 дней (без виртуальных расчётов). Результат — сумма чистого движения цены в % (без плеча и без пересчёта в валюту).
         </p>
       )}
       {r && (

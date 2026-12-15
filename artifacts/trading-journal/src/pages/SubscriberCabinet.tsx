@@ -1,7 +1,7 @@
 import { TradeWarnings } from "@/components/TradeWarnings";
 import { limitMoney, overLimit, POSITION_LIMITS } from "@/lib/position-limits";
 import { useState, type ReactNode } from "react";
-import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, money, nhDatasets, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
+import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, nhDatasets, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
 import { useClerk } from "@clerk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, KeyRound, LogOut, Play, ShieldX, Square, Target } from "lucide-react";
@@ -159,7 +159,6 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
   const [days, setDays] = useState(180);
   const cabRep = useCabReport(days);
   const nhRep = useNihilistReport();
-  const m = money(sub.positionSettings, sub.tradingAccount);
   const cabResults = (id: string) => {
     const r = cabRep.data;
     if (!r) return null;
@@ -169,13 +168,13 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
           {CAB_PATTERNS.map(([pid, pname]) => (
             <span key={pid} className="block">
               <b>{pname}</b>
-              {CAB_EXITS.map(([e, label]) => <ResultLine key={e} name={label} s={r.byPattern?.[pid]?.[e]} m={m} />)}
+              {CAB_EXITS.map(([e, label]) => <ResultLine key={e} name={label} s={r.byPattern?.[pid]?.[e]} />)}
             </span>
           ))}
         </span>
       );
     }
-    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Все паттерны" s={r.exits?.[id]} m={m} /></span>;
+    return <span className="mt-3 block border-t border-border pt-2 text-xs"><ResultLine name="Все паттерны" s={r.exits?.[id]} /></span>;
   };
   const sources = BOT_SOURCES.filter((s) => sub.tradeSources.includes(s));
   const [tab, setTab] = useState<BotSource>(sources[0] ?? "cab");
@@ -218,8 +217,8 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
               </span>
             </div>
             <p className="text-xs text-muted-foreground">
-              Под каждой стратегией — фактические закрытые сделки на счёте REAL при вашем размере ({m.size}), без реинвеста.
-              Среднее — результат на одну закрытую сделку за выбранный период. По умолчанию — последние 180 дней; это описание прошлых сделок, не прогноз. Поменяете размер — цифры пересчитаются.
+              Под каждой стратегией — фактические закрытые сделки на счёте REAL в % чистого движения цены (без плеча и без пересчёта в валюту).
+              Среднее — результат на одну закрытую сделку за выбранный период. По умолчанию — последние 180 дней; это описание прошлых сделок, не прогноз.
             </p>
             <StrategyPicker extra={cabResults}
               value={{ strategy: sub.strategy, patternExit: sub.patternExit, patterns: sub.patterns }}
@@ -247,7 +246,7 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
                   return (
                     <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
                       <span className="block text-muted-foreground">Сделки REAL (180 дней) {d8(live.from)} — {d8(live.to)}</span>
-                      <ResultLine name="Итого" s={stats} m={m} />
+                      <ResultLine name="Итого" s={stats} />
                     </span>
                   );
             }} /> : <p role="status" className="text-sm text-muted-foreground">
