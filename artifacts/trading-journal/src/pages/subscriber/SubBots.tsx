@@ -1,7 +1,6 @@
 /**
- * Owner 2026-11-06: the bots' own results for a subscriber — what each way of leading the trades gives,
- * on the bots' real signals (and the Nihilist backtest). Works even while the subscriber's own account
- * has no trades. Read only; the deposit is counted at the subscriber's own size and leverage.
+ * The bots' own results for a subscriber — what each way of leading the trades gives, as each source bot calculates
+ * it on its own signals (owner 2026-12-17: statistics come from the bots themselves). Read only.
  */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -14,15 +13,35 @@ type Stats = {
 };
 type CabReport = { days: number | null; from: string | null; to: string | null; trades: number; exits: Record<string, Stats>; byPattern: Record<string, Record<string, Stats>> };
 type NhDataset = { name: "live"; from: string | null; to: string | null; trades: number; groups: Partial<Record<Group, Array<{ id: string; label: string; stats: Stats }>>> };
-type Group = "all" | "long_filtered" | "short";
+type Group = "long_filtered" | "long_all" | "short";
 type NhReport = {
   status: string; finishedAt: string | null; error: string | null;
   datasets: NhDataset[];
 };
 type NhResponse = { running: boolean; report: NhReport | null };
-/** Only Nihilist's real filtered signals are shown in strategy statistics (no backtest, no raw stream). */
+/** Nihilist's own calculation on its real signals (no backtest). */
 export function nhDatasets(data: NhResponse | undefined): NhDataset[] {
   return (data?.report?.datasets ?? []).filter((x) => x.name === "live");
+}
+/** Nihilist reports longs (that pass its filter) and shorts apart; per strategy both sides. */
+export const NH_SIDES: Array<[Group, string]> = [["long_filtered", "Лонги"], ["short", "Шорты"]];
+export function nhStrategies(ds: NhDataset | null): Array<{ id: string; label: string; sides: Array<[string, Stats | undefined]> }> {
+  if (!ds) return [];
+  const base = ds.groups?.long_filtered ?? ds.groups?.short ?? [];
+  return base.map((m) => ({
+    id: m.id, label: m.label,
+    sides: NH_SIDES.map(([g, name]) => [name, ds.groups?.[g]?.find((x) => x.id === m.id)?.stats] as [string, Stats | undefined]),
+  }));
+}
+/** Best Nihilist strategy by the total of both sides (trades and % add up). */
+export function bestNihilist(ds: NhDataset | null): { label: string; n: number; sum: number } | null {
+  let best: { label: string; n: number; sum: number } | null = null;
+  for (const m of nhStrategies(ds)) {
+    const n = m.sides.reduce((a, [, st]) => a + (st?.n ?? 0), 0);
+    const sum = m.sides.reduce((a, [, st]) => a + (st?.n ? st.sum : 0), 0);
+    if (n && (!best || sum > best.sum)) best = { label: m.label, n, sum };
+  }
+  return best;
 }
 
 const CAB_EXITS: Array<[string, string]> = [["follow_cab", `Как ${BOT_BRAND_NAMES.cab}`], ["take5", "Фикс +5%"], ["take8", "Фикс +8%"], ["take10", "Фикс +10%"]];
@@ -102,7 +121,7 @@ function Cab() {
               className={`min-h-10 px-2 text-xs font-bold sm:px-3 ${days === n ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
           ))}
         </div>
-        {r && <span className="text-xs text-muted-foreground">Сделки REAL {d8(r.from)} — {d8(r.to)} · закрытых {r.trades}</span>}
+        {r && <span className="text-xs text-muted-foreground">Расчёт {BOT_BRAND_NAMES.cab} по его закрытым сигналам {d8(r.from)} — {d8(r.to)} · сигналов {r.trades}</span>}
       </div>
       <Fail q={q} />
       {r && (
@@ -132,30 +151,19 @@ function bestCabVariant(r: CabReport | undefined) {
   return best;
 }
 
-function bestNihilistVariant(ds: NhDataset | null) {
-  if (!ds) return null;
-  let best: { id: string; label: string; stats: Stats } | null = null;
-  for (const item of ds.groups?.all ?? []) {
-    if (!item.stats?.n) continue;
-    if (!best || item.stats.sum > best.stats.sum) best = { id: item.id, label: item.label, stats: item.stats };
-  }
-  return best;
-}
-
 function Nihilist() {
   const q = useNihilistReport();
   const dataset = nhDatasets(q.data)[0] ?? null;
-  const rows = dataset?.groups?.all ?? [];
   return (
     <div className="space-y-3">
       {dataset && (
         <p className="text-xs text-muted-foreground">
-          Реальные закрытые сделки (REAL, 180 дней): {d8(dataset.from)} — {d8(dataset.to)} · закрытых {dataset.trades}
+          Расчёт {BOT_BRAND_NAMES.nihilist} по его реальным сигналам: {d8(dataset.from)} — {d8(dataset.to)} · сигналов {dataset.trades}
         </p>
       )}
       <Fail q={q} />
-      {q.data && !dataset && <p className="border border-border bg-card p-4 text-sm text-muted-foreground">Закрытых реальных сделок за последние 180 дней пока нет.</p>}
-      {dataset && <Table>{rows.map((item) => <Row key={item.id} name={item.label} s={item.stats} />)}</Table>}
+      {q.data && !dataset && <p className="border border-border bg-card p-4 text-sm text-muted-foreground">{BOT_BRAND_NAMES.nihilist} ещё не посчитал результаты.</p>}
+      {dataset && <Table>{nhStrategies(dataset).flatMap((m) => m.sides.map(([side, st]) => <Row key={`${m.id}-${side}`} name={`${m.label} · ${side}`} s={st} />))}</Table>}
     </div>
   );
 }
@@ -166,14 +174,13 @@ export default function SubBots() {
   const nh = useNihilistReport();
   const cabBest = bestCabVariant(cab180.data);
   const nhBestDs = nhDatasets(nh.data)[0] ?? null;
-  const nhBest = bestNihilistVariant(nhBestDs);
-  const nhDsLabel = nhBestDs ? "REAL · 180 дней" : "нет сделок";
+  const nhBest = bestNihilist(nhBestDs);
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <div className="grid gap-3 sm:grid-cols-2" data-testid="best-per-bot-summary">
         <button type="button" onClick={() => setTab("cab")}
           className={`border bg-card p-3 text-left transition-colors ${tab === "cab" ? "border-primary" : "border-border hover:border-primary/40"}`}>
-          <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.cab} · лучший итог (REAL · 180 дней)</span>
+          <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.cab} · лучший итог (расчёт {BOT_BRAND_NAMES.cab} · 180 дней)</span>
           {cabBest ? (
             <>
               <span className="mt-1 block text-sm font-bold">{cabBest.label}</span>
@@ -182,21 +189,21 @@ export default function SubBots() {
               </span>
             </>
           ) : (
-            <span className="mt-1 block text-xs text-muted-foreground">{cab180.isLoading ? "Загрузка…" : "Нет закрытых сделок"}</span>
+            <span className="mt-1 block text-xs text-muted-foreground">{cab180.isLoading ? "Загрузка…" : "Нет данных"}</span>
           )}
         </button>
         <button type="button" onClick={() => setTab("nihilist")}
           className={`border bg-card p-3 text-left transition-colors ${tab === "nihilist" ? "border-primary" : "border-border hover:border-primary/40"}`}>
-          <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.nihilist} · лучший итог ({nhBestDs ? nhDsLabel : "—"})</span>
+          <span className="block text-xs text-muted-foreground">{BOT_BRAND_NAMES.nihilist} · лучший итог (расчёт {BOT_BRAND_NAMES.nihilist}, лонги + шорты)</span>
           {nhBest && nhBestDs ? (
             <>
               <span className="mt-1 block text-sm font-bold">{nhBest.label}</span>
               <span className="mt-1 block text-xs tabular">
-                итог <b className={tone(nhBest.stats.sum)}>{fmt(nhBest.stats.sum)}%</b> · {nhBest.stats.n} сделок · {d8(nhBestDs.from)} — {d8(nhBestDs.to)}
+                итог <b className={tone(nhBest.sum)}>{fmt(nhBest.sum)}%</b> · {nhBest.n} сделок · {d8(nhBestDs.from)} — {d8(nhBestDs.to)}
               </span>
             </>
           ) : (
-            <span className="mt-1 block text-xs text-muted-foreground">{nh.isLoading ? "Загрузка…" : "Нет закрытых сделок"}</span>
+            <span className="mt-1 block text-xs text-muted-foreground">{nh.isLoading ? "Загрузка…" : "Нет данных"}</span>
           )}
         </button>
       </div>
@@ -209,7 +216,7 @@ export default function SubBots() {
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        Только фактические закрытые сделки бота на счёте REAL. Все показатели — в % чистого движения цены (без плеча и без пересчёта в валюту).
+        Статистику считают сами боты по своим сигналам — те же цифры, что у них. Все показатели — в % движения цены (без плеча и без пересчёта в валюту), с комиссиями.
         Это описание прошлых сделок, не прогноз.
       </p>
       {tab === "cab" ? <Cab /> : <Nihilist />}

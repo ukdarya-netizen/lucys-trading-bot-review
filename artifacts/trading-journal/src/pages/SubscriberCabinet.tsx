@@ -1,7 +1,7 @@
 import { TradeWarnings } from "@/components/TradeWarnings";
 import { limitMoney, overLimit, POSITION_LIMITS } from "@/lib/position-limits";
 import { useState, type ReactNode } from "react";
-import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, nhDatasets, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
+import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, nhDatasets, NH_SIDES, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
 import { useClerk } from "@clerk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock, KeyRound, LogOut, Play, ShieldX, Square, Target } from "lucide-react";
@@ -214,12 +214,12 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
               </div>
               <span className="text-xs text-muted-foreground">
                 {cabRep.isLoading ? "Загрузка…" : cabRep.error ? (cabRep.error as Error).message
-                  : cabRep.data ? `Сделки REAL ${BOT_BRAND_NAMES.cab} ${d8(cabRep.data.from)} — ${d8(cabRep.data.to)}, закрытых ${cabRep.data.trades}` : ""}
+                  : cabRep.data ? `Расчёт ${BOT_BRAND_NAMES.cab} по его закрытым сигналам ${d8(cabRep.data.from)} — ${d8(cabRep.data.to)}, сигналов ${cabRep.data.trades}` : ""}
               </span>
             </div>
             <p className="text-xs text-muted-foreground">
-              Под каждой стратегией — фактические закрытые сделки на счёте REAL в % чистого движения цены (без плеча и без пересчёта в валюту).
-              Среднее — результат на одну закрытую сделку за выбранный период. По умолчанию — последние 180 дней; это описание прошлых сделок, не прогноз.
+              Под каждой стратегией — результат, который считает сам {BOT_BRAND_NAMES.cab} по своим сигналам, в % движения цены (без плеча и без пересчёта в валюту), с комиссиями.
+              Среднее — результат на одну сделку за выбранный период. По умолчанию — последние 180 дней; это описание прошлых сделок, не прогноз.
             </p>
             <StrategyPicker extra={cabResults}
               value={{ strategy: sub.strategy, patternExit: sub.patternExit, patterns: sub.patterns }}
@@ -243,11 +243,10 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
             extra={(strategy) => {
                   const live = nhDatasets(nhRep.data)[0] ?? null;
                   if (!live) return null;
-                  const stats = live.groups?.all?.find((x) => x.id === strategy)?.stats;
                   return (
                     <span className="mt-3 block space-y-1 border-t border-border pt-2 text-xs">
-                      <span className="block text-muted-foreground">Сделки REAL (180 дней) {d8(live.from)} — {d8(live.to)}</span>
-                      <ResultLine name="Итого" s={stats} />
+                      <span className="block text-muted-foreground">Расчёт {BOT_BRAND_NAMES.nihilist} по его сигналам {d8(live.from)} — {d8(live.to)}</span>
+                      {NH_SIDES.map(([g, name]) => <ResultLine key={g} name={name} s={live.groups?.[g]?.find((x) => x.id === strategy)?.stats} />)}
                     </span>
                   );
             }} /> : <p role="status" className="text-sm text-muted-foreground">

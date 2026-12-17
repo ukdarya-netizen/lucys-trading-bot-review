@@ -475,7 +475,7 @@ router.get("/me/bot-report/cab", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const row = await subscriberFor(req);
   if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-  const out = await cabReportFor(req.query.days, req.query.from);
+  const out = await cabReportFor(req.query.days);
   res.status(out.status).json(out.body);
 });
 router.get("/me/bot-report/nihilist", async (req, res) => {

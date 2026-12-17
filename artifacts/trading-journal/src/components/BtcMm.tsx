@@ -221,7 +221,7 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
       {r?.staleError && <p className="text-xs text-destructive">{BOT_BRAND_NAMES.btc} сейчас не отвечает ({r.staleError}) — показан расчёт от {new Date(r.staleAt ?? r.asOf).toLocaleString("ru-RU", { timeZone: "Europe/Samara" })}.</p>}
       {r && (
         <p className="text-xs text-muted-foreground">
-          Только фактические закрытые сделки {BOT_BRAND_NAMES.btc} на счёте REAL за последние 180 дней (без виртуальных расчётов). Результат — сумма чистого движения цены в % (без плеча и без пересчёта в валюту).
+          Расчёт самого {BOT_BRAND_NAMES.btc} по его сигналам: каждую сделку ведут каждым способом (тот же вход, стоп и срок). Результат — сумма движения цены в % (без плеча и без пересчёта в валюту), с комиссиями.
         </p>
       )}
       {r && (
