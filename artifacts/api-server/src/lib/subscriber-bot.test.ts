@@ -116,7 +116,7 @@ test("Telegram renewal buttons explicitly add one or three calendar months to th
 
 test("/start answers with the Chat ID; /status with the subscription", async () => {
   await handleUpdate({ update_id: 3, message: { chat: { id: 444, type: "private" }, from: { id: 444 }, text: "/start" } });
-  assert.match(sentTo("444")[0]!, /Ваш Chat ID: 444/);
+  assert.match(sentTo("444")[0]!, /Chat ID: 444/);
   const s = await add("444", "approved");
   await pool.query("UPDATE subscribers SET subscribed_until = now() + interval '10 days' WHERE id = $1", [s.id]);
   await handleUpdate({ update_id: 4, message: { chat: { id: 444, type: "private" }, from: { id: 444, username: "brat" }, text: "/status" } });

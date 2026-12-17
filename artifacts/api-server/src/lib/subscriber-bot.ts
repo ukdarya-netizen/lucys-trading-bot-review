@@ -56,6 +56,7 @@ const CHANNELS = [
   "🧠 Nihilyst Crypto Trading — лонги и шорты",
   "₿ Bitcoin Margin Master — сделки по биткоину",
 ].join("\n");
+const CONTACT = "📩 Contact: @The_Lucy_x";
 
 export const TEXT = {
   /** Telegram «What can this bot do?» (setMyDescription, ≤ 512 characters). */
@@ -67,6 +68,8 @@ export const TEXT = {
     "Сделки открываются на вашем аккаунте BingX через ваш API-ключ, стоп сразу стоит на бирже. Каналы, стратегию и размер сделки вы выбираете сами в кабинете на сайте.",
     "",
     "Нажмите «Старт», чтобы начать.",
+    "",
+    CONTACT,
   ].join("\n"),
   /** Telegram profile line (setMyShortDescription, ≤ 120 characters). */
   shortDescription: "Автоторговля на BingX по сигналам Crypto Alts Bullet, Nihilyst Crypto Trading и Bitcoin Margin Master",
@@ -110,6 +113,8 @@ export const TEXT = {
     "3️⃣ После одобрения подключите API-ключ BingX, выберите каналы, стратегию и размер сделки",
     "",
     "Сюда будут приходить сообщения об изменениях кабинета, подписке, запуске торговли и сделках.",
+    "",
+    CONTACT,
   ].join("\n"),
   status: (r: SubRow | null) => r
     ? `📅 Статус подписки\n\n👤 ${who(r)}\n${r.status === "approved" ? `Активна до: ${dateText(r.subscribed_until)}` : r.status === "pending" ? "Заявка ждёт одобрения" : r.status === "rejected" ? "Заявка отклонена" : "Доступ приостановлен"}`
