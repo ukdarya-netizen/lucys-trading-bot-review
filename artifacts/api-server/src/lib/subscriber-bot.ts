@@ -49,7 +49,27 @@ export const dateText = (d: Date | string | null | undefined) =>
 const who = (r: SubRow) => String(r.name || r.email || `#${r.id}`).slice(0, 60);
 
 // ---------------- texts ----------------
+const SITE_URL = "https://lucys-trading-bot.replit.app";
+/** The signal channels the bot trades (owner 2026-12-17: named in the welcome and the bot's description). */
+const CHANNELS = [
+  "📈 Crypto Alts Bullet — лонги по альткоинам",
+  "🧠 Nihilyst Crypto Trading — лонги и шорты",
+  "₿ Bitcoin Margin Master — сделки по биткоину",
+].join("\n");
+
 export const TEXT = {
+  /** Telegram «What can this bot do?» (setMyDescription, ≤ 512 characters). */
+  description: [
+    "🤖 Lucy's Trading Bot — автоматическая торговля на BingX по сигналам каналов:",
+    "",
+    CHANNELS,
+    "",
+    "Сделки открываются на вашем аккаунте BingX через ваш API-ключ, стоп сразу стоит на бирже. Каналы, стратегию и размер сделки вы выбираете сами в кабинете на сайте.",
+    "",
+    "Нажмите «Старт», чтобы начать.",
+  ].join("\n"),
+  /** Telegram profile line (setMyShortDescription, ≤ 120 characters). */
+  shortDescription: "Автоторговля на BingX по сигналам Crypto Alts Bullet, Nihilyst Crypto Trading и Bitcoin Margin Master",
   ownerRequest: (r: SubRow) => [
     "🔐 Новый запрос доступа к торговому боту",
     "",
@@ -79,11 +99,17 @@ export const TEXT = {
   ended: "⌛ Подписка на торгового бота закончилась — бот отключён от вашего API: новые сделки не открываются, сопровождение открытых позиций остановлено (они остаются на бирже со своими стопами).\n\nЧтобы продолжить — напишите Люси: кнопка ниже.",
   linked: (r: SubRow) => `✅ Telegram привязан к кабинету торгового бота.\n\n👤 ${who(r)}\n📅 Подписка: ${r.status === "approved" ? `до ${dateText(r.subscribed_until)}` : r.status === "pending" ? "заявка ждёт одобрения" : "нет доступа"}\n\nСюда будут приходить сообщения об изменениях кабинета, запуске и остановке торговли, а также о сделках.`,
   start: (chatId: string) => [
-    "👋 Это Lucy's Trading Bot.",
+    "👋 Добро пожаловать в Lucy's Trading Bot!",
     "",
-    `Ваш Chat ID: ${chatId}`,
+    "Бот автоматически торгует на BingX по сигналам каналов:",
+    CHANNELS,
     "",
-    "Впишите его в кабинете на сайте (шаг «Telegram») — сюда будут приходить сообщения об изменениях кабинета, подписке, запуске торговли и сделках.",
+    "Как начать:",
+    `1️⃣ Оставьте заявку на сайте ${SITE_URL}`,
+    `2️⃣ Впишите в кабинете (шаг «Telegram») ваш Chat ID: ${chatId}`,
+    "3️⃣ После одобрения подключите API-ключ BingX, выберите каналы, стратегию и размер сделки",
+    "",
+    "Сюда будут приходить сообщения об изменениях кабинета, подписке, запуске торговли и сделках.",
   ].join("\n"),
   status: (r: SubRow | null) => r
     ? `📅 Статус подписки\n\n👤 ${who(r)}\n${r.status === "approved" ? `Активна до: ${dateText(r.subscribed_until)}` : r.status === "pending" ? "Заявка ждёт одобрения" : r.status === "rejected" ? "Заявка отклонена" : "Доступ приостановлен"}`
@@ -279,6 +305,16 @@ export function startSubscriberBot(log: (msg: string, extra?: unknown) => void):
   if (polling || !token()) return;
   if (process.env.REPLIT_DEPLOYMENT !== "1" && process.env.SUBSCRIBER_BOT_IN_DEV !== "1") return;
   polling = true;
+  // The bot's description and profile line (shown before «Старт»); Telegram keeps them, so once per start is enough.
+  void (async () => {
+    for (const [method, field, text] of [
+      ["setMyDescription", "description", TEXT.description],
+      ["setMyShortDescription", "short_description", TEXT.shortDescription],
+    ] as const) {
+      const r = await tg(method, { [field]: text });
+      if (!r?.ok) log(`subscriber bot: ${method} failed`, r?.description ?? r?.error_code);
+    }
+  })();
   void (async () => {
     await pool.query("CREATE TABLE IF NOT EXISTS bot_telegram_state (key text PRIMARY KEY, value text NOT NULL)");
     let offset = Number((await stateGet("update_offset")) ?? 0);

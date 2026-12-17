@@ -164,18 +164,20 @@ const mg = (id: string, label: string, p: Partial<Omit<Mgmt, "id" | "label">>): 
   ({ id, label, be: p.be ?? null, take: p.take ?? null, partial: p.partial ?? null, trail: p.trail ?? null });
 export const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
 /**
- * Owner 2026-12-12: the REAL CAB policy follows CAB's numbers from each signal (no stored copy of CAB's rules) plus the
- * owner's own partial: 20% at +10% for Impulse Buy and ABNeon; Stealth takes CAB's own 50% at CAB's take price, the
- * rest at break-even and trailing from +50% at 30 p.p. (CAB's runner), with no break-even before the take. The policy
- * is stored in the trade's mgmt text (prefix CAB_REAL_V2) so every later pass manages the trade by the numbers it
- * opened with. Older open trades keep cab_real_partial_v1 (their static rules below).
+ * REAL CAB policy (owner 2026-12-17): every pattern takes 50% at +10%; the rest is managed by CAB's own numbers from the
+ * signal (break-even, trailing, holding time). Stealth keeps no break-even before the partial: the rest goes to
+ * break-even at the partial and trails by CAB's runner numbers. Outside REAL a Stealth trade that follows CAB keeps
+ * CAB's own plan (its share at its take price). The policy is stored in the trade's mgmt text (prefix CAB_REAL_V2), so
+ * every later pass manages the trade by the numbers it opened with; older open trades keep their stored policy.
  */
 export const CAB_REAL_V2 = "cab_real_v2";
-const OWNER_PARTIAL = { at: 10, share: 0.2 } as const;
+const OWNER_PARTIAL = { at: 10, share: 0.5 } as const;
 /** When a signal carries no usable exit numbers: CAB's rules as of 2026-12-12. */
 const CAB_FALLBACK: Record<string, CabExit> = {
   impulse_buy: { be: 5, trailAct: 10, trailGap: 5, maxHoldH: 96, coreTakePrice: null, coreFraction: null, runnerAct: null, runnerGap: null },
   neon_support_bounce: { be: 10, trailAct: 20, trailGap: 10, maxHoldH: 96, coreTakePrice: null, coreFraction: null, runnerAct: null, runnerGap: null },
+  liquidation_cascade: { be: 8, trailAct: 15, trailGap: 10, maxHoldH: 96, coreTakePrice: null, coreFraction: null, runnerAct: null, runnerGap: null },
+  stealth_breakout: { be: null, trailAct: null, trailGap: null, maxHoldH: 168, coreTakePrice: null, coreFraction: null, runnerAct: 50, runnerGap: 30 },
 };
 const enc = (o: Record<string, number | null | undefined>) =>
   [CAB_REAL_V2, ...Object.entries(o).filter(([, v]) => v !== null && v !== undefined && Number.isFinite(v)).map(([k, v]) => `${k}=${v}`)].join(";");
@@ -206,28 +208,30 @@ function decodeV2(id: string): Mgmt | null {
   const be = g("be");
   return { id, label: v2Label({ be, partial, trail, trailAfterPartial }, g("h")), be, take: null, partial, trail, trailAfterPartial };
 }
-/** New REAL CAB positions only; persisted through the existing mgmt/max_hold_h fields. */
-export function cabRealExitPolicy(pattern: string | null, cab: CabExit | null = null): CabRealExitPolicy | null {
+/**
+ * Exit policy of a new CAB position; persisted through the existing mgmt / max_hold_h fields.
+ * real = the REAL account (the owner's 50% at +10% for every pattern); otherwise only Stealth that follows CAB gets
+ * CAB's own plan, every other trade is led by CAB's commands (null).
+ */
+export function cabRealExitPolicy(pattern: string | null, cab: CabExit | null = null, real = true): CabRealExitPolicy | null {
+  if (!pattern || !Object.hasOwn(CAB_FALLBACK, pattern)) return null;
+  const fb = CAB_FALLBACK[pattern]!;
+  const holdH = cab?.maxHoldH ?? fb.maxHoldH ?? 96;
   if (pattern === "stealth_breakout") {
-    // CAB Stealth v3: its own 50% take at its price; without that price the bot follows CAB's commands instead.
-    if (!cab?.coreTakePrice) return null;
-    const share = cab.coreFraction ?? 0.5;
-    const act = cab.runnerAct ?? 50;
-    const gap = cab.runnerGap ?? 30;
-    const holdH = cab.maxHoldH ?? 168;
-    const id = enc({ pp: cab.coreTakePrice, ps: share, ta: act, tg: gap, tap: 1, h: holdH });
+    const act = cab?.runnerAct ?? cab?.trailAct ?? fb.runnerAct!;
+    const gap = cab?.runnerGap ?? cab?.trailGap ?? fb.runnerGap!;
+    let id: string;
+    if (real) id = enc({ pa: OWNER_PARTIAL.at, ps: OWNER_PARTIAL.share, ta: act, tg: gap, tap: 1, h: holdH });
+    else if (cab?.coreTakePrice) id = enc({ pp: cab.coreTakePrice, ps: cab.coreFraction ?? 0.5, ta: act, tg: gap, tap: 1, h: holdH });
+    else return null; // without CAB's take price the bot follows CAB's commands
     return { mgmt: decodeV2(id)!, maxHoldH: holdH };
   }
-  if (pattern === "impulse_buy" || pattern === "neon_support_bounce") {
-    const fb = CAB_FALLBACK[pattern]!;
-    const be = cab?.be ?? fb.be;
-    const act = cab?.trailAct ?? fb.trailAct;
-    const gap = cab?.trailGap ?? fb.trailGap;
-    const holdH = cab?.maxHoldH ?? fb.maxHoldH;
-    const id = enc({ be, pa: OWNER_PARTIAL.at, ps: OWNER_PARTIAL.share, ta: act, tg: gap, h: holdH });
-    return { mgmt: decodeV2(id)!, maxHoldH: holdH ?? 96 };
-  }
-  return null;
+  if (!real) return null;
+  const id = enc({
+    be: cab?.be ?? fb.be, pa: OWNER_PARTIAL.at, ps: OWNER_PARTIAL.share,
+    ta: cab?.trailAct ?? fb.trailAct, tg: cab?.trailGap ?? fb.trailGap, h: holdH,
+  });
+  return { mgmt: decodeV2(id)!, maxHoldH: holdH };
 }
 /** Older open REAL CAB trades (before 2026-12-12): their static rules. */
 function cabRealExitPolicyV1(pattern: string | null): Mgmt | null {

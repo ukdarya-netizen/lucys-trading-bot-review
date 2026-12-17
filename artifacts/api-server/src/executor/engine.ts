@@ -297,13 +297,13 @@ export function createExecutor(deps: {
     if (a.subscriberId !== null && (!a.sources.has(sig.source) || !src.subscribers)) return;
     const nh = sig.source === "nihilist" ? src : null;
     const nhSettings = nh ? await getNihilistSettings(a.subscriberId === null ? "owner" : `sub-${a.subscriberId}`, nh.strategy) : null;
-    // Owner 2026-12-12: REAL — CAB's numbers plus the owner's 20% at +10% (IB, ABNeon). Stealth in every account: CAB's
-    // own plan (50% at its take price, the rest at B.U. and trailing) when the account follows CAB (no own take) — CAB
-    // sends no stop move for the runner's B.U.
+    // REAL (owner 2026-12-17): every CAB pattern — 50% at +10%, the rest by CAB's numbers (B.U., trailing, days).
+    // Stealth outside REAL when the account follows CAB (no own take): CAB's own plan (its share at its take price, the
+    // rest at B.U. and trailing) — CAB sends no stop move for the runner's B.U.
     const cabRealPolicy =
       sig.source === "cab" &&
       (a.env === "real" || (sig.pattern === "stealth_breakout" && takeFor(a.strategy, sig.symbol) === null))
-        ? cabRealExitPolicy(sig.pattern, sig.cabExit ?? null)
+        ? cabRealExitPolicy(sig.pattern, sig.cabExit ?? null, a.env === "real")
         : null;
     const mgmt = nhSettings
       ? nihilistStrategy(sig.side === "long" ? nhSettings.longStrategy : nhSettings.shortStrategy)
