@@ -52,9 +52,9 @@ const who = (r: SubRow) => String(r.name || r.email || `#${r.id}`).slice(0, 60);
 const SITE_URL = "https://lucys-trading-bot.replit.app";
 /** The signal channels the bot trades (owner 2026-12-17: named in the welcome and the bot's description). */
 const CHANNELS = [
-  "📈 Crypto Alts Bullet — лонги по альткоинам",
-  "🧠 Nihilyst Crypto Trading — лонги и шорты",
-  "₿ Bitcoin Margin Master — сделки по биткоину",
+  "📈 @cryptoaltsbullet — лонги по альткоинам",
+  "🧠 @nihilystcryptotrading — лонги и шорты",
+  "₿ @bitcoinmarginmaster — сделки по биткоину",
 ].join("\n");
 const CONTACT = "📩 Contact: @The_Lucy_x";
 
@@ -72,7 +72,7 @@ export const TEXT = {
     CONTACT,
   ].join("\n"),
   /** Telegram profile line (setMyShortDescription, ≤ 120 characters). */
-  shortDescription: "Автоторговля на BingX по сигналам Crypto Alts Bullet, Nihilyst Crypto Trading и Bitcoin Margin Master",
+  shortDescription: "Автоторговля BingX: @cryptoaltsbullet @nihilystcryptotrading @bitcoinmarginmaster · Contact: @The_Lucy_x",
   ownerRequest: (r: SubRow) => [
     "🔐 Новый запрос доступа к торговому боту",
     "",
