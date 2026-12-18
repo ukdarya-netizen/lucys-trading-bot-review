@@ -439,7 +439,7 @@ export function createExecutor(deps: {
       await updateTrade(t.id, { entry_order_id: order.orderId || null });
       if (!(order.executedQty > 0)) return fail(rt, t, "not_filled", `допуск ${(priceLimit.pct * 100).toFixed(1)}% от ${fmt(price)}, цена ${fmt(lastAsk)}`);
       await event(a.id, t, "entry_filled", { orderId: order.orderId, qty: order.executedQty, avg: order.avgPrice });
-      await protect(rt, (await tradeById(t.id))!, true);
+      await protectNow(rt, t.id);
     } catch (e) {
       log("executor: entry failed", e);
       const cur = await tradeById(t.id);
@@ -461,6 +461,22 @@ export function createExecutor(deps: {
   }
 
   // ---------------- protection after the fill ----------------
+  /**
+   * Owner 2026-12-18 (SIREN #1703: BingX answered the open-orders question with an empty body right after the fill,
+   * the protection broke off and the margin came 71 s later from the reconcile pass): the protection is retried at
+   * once — up to 4 tries 2 s apart — instead of waiting for the pass. A rate block or the last failure goes on to the
+   * caller (the reconcile pass then finishes it).
+   */
+  async function protectNow(rt: Runtime, id: number): Promise<void> {
+    for (let i = 0; ; i++) {
+      try { await protect(rt, (await tradeById(id))!, true); return; } catch (e) {
+        if (i >= 3 || (e instanceof BingXError && e.kind === "rate")) throw e;
+        await event(rt.acct.id, (await tradeById(id))!, "protect_retry", { attempt: i + 1, message: errText(e) });
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+  }
+
   async function protect(rt: Runtime, t: Trade, announce: boolean): Promise<void> {
     const pos = await findPosition(rt, t);
     if (!pos) { await updateTrade(t.id, { status: "closing" }); return; } // closed already (stop in the first seconds): reconcile books it
@@ -468,12 +484,17 @@ export function createExecutor(deps: {
       status: "open", qty: pos.qty, initial_qty: t.initial_qty ?? pos.qty, entry_price: pos.avgPrice,
       opened_at: t.opened_at ?? new Date(now()), liquidation_price: pos.liquidationPrice, margin: pos.margin,
     });
-    await ensureStop(rt, cur, pos);
+    // The stop is attached to the entry order, so the margin comes first: the time with liquidation before the stop
+    // is only the time of this one request — no other question to BingX is asked before it.
     const kept = await keepLiquidationBeyondStop(rt, cur, pos);
     if (!kept) return;
     const added = kept.added;
     const p = kept.pos;
     cur = kept.trade;
+    await ensureStop(rt, cur, p);
+    cur = (await tradeById(t.id))!;
+    if (cur.status !== "open") return;
+    await ensurePartialTake(rt, cur, p).catch(async (e) => event(rt.acct.id, cur, "partial_take_error", { message: errText(e) }));
     let takeError = "";
     if (cur.take_pct) {
       try { await ensureTake(rt, cur, p); } catch (e) {
@@ -612,6 +633,15 @@ export function createExecutor(deps: {
     }, "protect");
   }
 
+  /** The stop on BingX covers what is left after a partial filled on the exchange (new first, then the old goes). */
+  async function resizeStop(rt: Runtime, t: Trade, pos: Position): Promise<void> {
+    const c = await rt.ex.contract(t.symbol, "protect");
+    const { stops } = await protectiveOrders(rt, t);
+    if (stops.length && stops.every((o) => Math.abs(o.qty - pos.qty) < 10 ** -c.quantityPrecision / 2)) return;
+    await placeStop(rt, t, pos.qty, t.stop_price!);
+    for (const o of stops) await rt.ex.cancelOrder(t.symbol, o.orderId);
+  }
+
   async function ensureStop(rt: Runtime, t: Trade, pos: Position): Promise<void> {
     const { stops } = await protectiveOrders(rt, t);
     if (stops.length) {
@@ -648,6 +678,37 @@ export function createExecutor(deps: {
       quantity: decimalAt(pos.qty, c.quantityPrecision, "floor"), stopPrice: tp, workingType: TRIGGER_PRICE,
     }, "protect");
     await updateTrade(t.id, { take_price: Number(tp) });
+  }
+
+  /**
+   * Owner 2026-12-18: the bot's own partial (e.g. 50% at +10%) sits on BingX from the open as a take on the last price
+   * for that share — it fills even when the bot is slow, restarting or BingX answers late. The bot then only follows
+   * up (break-even, stop resized). Market partial stays as the fallback when no such order is on the exchange.
+   */
+  function partialTarget(t: Trade, c: { pricePrecision: number; quantityPrecision: number }): { price: string; qty: string } | null {
+    if (!ownMgmt(t) || t.partial_done || !t.entry_price || !t.initial_qty) return null;
+    const m = tradeMgmt(t);
+    if (!m?.partial) return null;
+    const price = m.partial.price
+      ? decimalAt(m.partial.price, c.pricePrecision, t.side === "long" ? "ceil" : "floor")
+      : decimalAt(t.entry_price * (1 + (t.side === "long" ? 1 : -1) * m.partial.at / 100), c.pricePrecision, t.side === "long" ? "ceil" : "floor");
+    const qty = decimalAt(t.initial_qty * m.partial.share, c.quantityPrecision, "floor");
+    return Number(qty) > 0 ? { price, qty } : null;
+  }
+  async function ensurePartialTake(rt: Runtime, t: Trade, pos: Position): Promise<void> {
+    const c = await rt.ex.contract(t.symbol, "protect");
+    const want = partialTarget(t, c);
+    if (!want || pos.qty <= Number(want.qty)) return;
+    const { takes } = await protectiveOrders(rt, t);
+    const tick = 10 ** -c.pricePrecision;
+    const ok = takes.some((o) => o.stopPrice !== null && Math.abs(o.stopPrice - Number(want.price)) < tick / 2 && Math.abs(o.qty - Number(want.qty)) < 10 ** -c.quantityPrecision / 2);
+    if (ok) return;
+    await rt.ex.placeOrder({
+      symbol: exSymbol(t.symbol), side: closeSide(t.side), positionSide: posSide(t.side), type: "TAKE_PROFIT_MARKET",
+      quantity: want.qty, stopPrice: want.price, workingType: TRIGGER_PRICE,
+    }, "protect");
+    for (const o of takes) await rt.ex.cancelOrder(t.symbol, o.orderId);
+    await event(rt.acct.id, t, "partial_take_placed", { price: Number(want.price), qty: Number(want.qty) });
   }
 
   const isCabImpulseBuy = (t: Trade) => t.source === "cab" && t.pattern === "impulse_buy";
@@ -999,7 +1060,7 @@ export function createExecutor(deps: {
    * from the live price, then holding time, partial fixation, break-even and
    * trailing per the trade's strategy (plan.ts manageStep).
    */
-  async function manage(rt: Runtime, t: Trade): Promise<void> {
+  async function manage(rt: Runtime, t: Trade, pos: Position | null = null): Promise<void> {
     if (t.status !== "open" || !t.entry_price || t.stop_price === null) return;
     // Owner 2026-11-16: the source's latest stop (break-even, trailing) under every strategy — also a move the bot
     // received before this rule and skipped. Only a tighter stop is applied, never a looser one.
@@ -1019,13 +1080,34 @@ export function createExecutor(deps: {
     }
     const q = await rt.ex.ticker(t.symbol, "normal");
     if (!(q.last > 0)) return;
-    const peak = Math.max(t.peak_pct ?? 0, movePct(t.side, t.entry_price!, q.last));
+    const initialQty = t.initial_qty;
+    // The partial take on BingX filled: the position is down by its share (owner 2026-12-18).
+    const partialAt = m.partial ? (m.partial.price ? movePct(t.side, t.entry_price!, m.partial.price) : m.partial.at) : Infinity;
+    // The partial's size is rounded down to the coin's step, so up to one step more may be left.
+    const qtyStep = pos && m.partial && !t.partial_done ? 10 ** -(await rt.ex.contract(t.symbol, "normal")).quantityPrecision : 0;
+    const filledOnExchange = Boolean(m.partial && initialQty && !t.partial_done && pos
+      && pos.qty <= initialQty * (1 - m.partial.share) + qtyStep * 1.0001);
+    let peak = Math.max(t.peak_pct ?? 0, movePct(t.side, t.entry_price!, q.last));
+    if (filledOnExchange) peak = Math.max(peak, partialAt);
     let cur = peak > (t.peak_pct ?? 0) ? await updateTrade(t.id, { peak_pct: peak }) : t;
     const step = manageStep({ side: cur.side, entry: cur.entry_price!, stop: cur.stop_price!, peakPct: peak, partialDone: cur.partial_done, beMoved: cur.be_moved, m });
-    const initialQty = cur.initial_qty;
     if (step.partial && m.partial && initialQty) {
-      cur = await updateTrade(cur.id, { partial_done: true });
-      await closeMarket(rt, cur, "take_partial", initialQty * m.partial.share);
+      if (filledOnExchange) {
+        cur = await updateTrade(cur.id, { partial_done: true, qty: pos!.qty });
+        await event(rt.acct.id, cur, "partial_filled", { qty: initialQty - pos!.qty, left: pos!.qty });
+        await resizeStop(rt, cur, pos!);
+        await say(rt, [
+          `${head(rt, cur)}`,
+          `${closeLine("take_partial", { source: cur.source })}: закрыто ${fmt(initialQty - pos!.qty)} из ${fmt(initialQty)} ордером на бирже (${m.partial.price ? fmt(m.partial.price) : `+${m.partial.at}%`}).`,
+          `Осталось ${fmt(pos!.qty)}.`,
+        ].join("\n"));
+      } else {
+        // The partial sits on BingX and has not filled yet: its fill is seen on the next pass, never sent twice.
+        const { takes } = await protectiveOrders(rt, cur);
+        if (takes.length) return;
+        cur = await updateTrade(cur.id, { partial_done: true });
+        await closeMarket(rt, cur, "take_partial", initialQty * m.partial.share);
+      }
       cur = (await tradeById(cur.id))!;
       if (cur.status !== "open") return;
     }
@@ -1191,7 +1273,11 @@ export function createExecutor(deps: {
       }
       else await releaseAddedMargin(rt, kept.trade, kept.pos);
       if (cur.take_pct) await ensureTake(rt, cur, pos);
-      if (ownMgmt(cur)) await manage(rt, (await tradeById(cur.id))!);
+      if (ownMgmt(cur)) {
+        await manage(rt, (await tradeById(cur.id))!, kept.pos);
+        const after = await tradeById(cur.id);
+        if (after?.status === "open") await ensurePartialTake(rt, after, kept.pos);
+      }
     }).catch(async (e) => {
       const message = errText(e);
       issues.push({ source: t.source, symbol: t.symbol, message });

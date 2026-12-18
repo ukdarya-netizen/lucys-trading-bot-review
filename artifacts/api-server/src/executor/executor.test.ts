@@ -1005,3 +1005,60 @@ test("position_review: cancelled / reclassified closes as a cancellation; a plai
   assert.equal((await trade(311)).close_reason, "cancel:reclassified");
   assert.equal((await trade(312)).status, "open");
 });
+
+test("owner 2026-12-18 (SIREN): margin is added before any open-orders question; an empty BingX answer right after the fill is retried at once", async (t) => {
+  const f = createFakeBingX({ equity: 10_000, prices: { "SRN-USDT": 100 } });
+  const h = await f.start();
+  t.after(async () => { await f.stop(); });
+  const e2 = createExecutor({
+    loadAccounts: async () => [account()], entryAllowed: async () => true,
+    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret, host: h }),
+    send: async (text) => { sent.push(text); },
+  });
+  f.emptyAnswer("/openApi/swap/v2/trade/openOrders", 1);
+  await e2.onSignal(sig(91001, "SRNUSDT", 84)); // 16% stop: liquidation at 10x is before it
+  const row = await trade(91001);
+  assert.equal(row.status, "open", JSON.stringify(row));
+  assert.ok(Number(row.margin_added) > 0);
+  const kinds = (await pool.query("SELECT kind FROM ex_events WHERE trade_id = $1 ORDER BY id", [row.id])).rows.map((r) => r.kind);
+  assert.ok(kinds.indexOf("margin_added") > kinds.indexOf("entry_filled"));
+  assert.ok(kinds.includes("protect_retry"), kinds.join(","));
+  assert.ok(kinds.includes("opened"), "finished without the reconcile pass: " + kinds.join(","));
+  assert.ok(!kinds.includes("entry_error"), kinds.join(","));
+  // Liquidation question came first: the first open-orders call is after the top-up.
+  const iMargin = f.calls.findIndex((c) => c.path === "/openApi/swap/v2/trade/positionMargin");
+  const iOrders = f.calls.findIndex((c) => c.path === "/openApi/swap/v2/trade/openOrders");
+  assert.ok(iMargin >= 0 && (iOrders < 0 || iMargin < iOrders), `margin ${iMargin}, orders ${iOrders}`);
+});
+
+test("owner 2026-12-18: CAB REAL partial 50% at +10% sits on BingX from the open; its fill moves the stop to break-even, nothing sent twice", async (t) => {
+  const f = createFakeBingX({ equity: 10_000, prices: { "PTK-USDT": 100 } });
+  const h = await f.start();
+  t.after(async () => { await f.stop(); });
+  const real = (): Account => ({ ...account(), id: "owner-real", label: "BingX REAL", env: "real" });
+  const e2 = createExecutor({
+    loadAccounts: async () => [real()], entryAllowed: async () => true,
+    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret, host: h }),
+    send: async (text) => { sent.push(text); },
+  });
+  await e2.onSignal(sig(92001, "PTKUSDT", 92));
+  const row = await pool.query("SELECT * FROM ex_trades WHERE source_signal_id = 'cab-signal-92001' AND account_id = 'owner-real'").then((r) => r.rows[0]);
+  assert.equal(row.status, "open", JSON.stringify(row));
+  assert.match(row.mgmt, /^cab_real_v2;.*pa=10;ps=0\.5/);
+  const tp = f.orders.filter((o) => o.symbol === "PTK-USDT" && o.type === "TAKE_PROFIT_MARKET" && o.status === "NEW");
+  assert.equal(tp.length, 1, "partial take on the exchange");
+  assert.ok(Math.abs(tp[0]!.stopPrice! - Number(row.entry_price) * 1.1) < 0.01, `take ${tp[0]!.stopPrice} vs entry ${row.entry_price}`);
+  assert.ok(Math.abs(tp[0]!.origQty - Number(row.initial_qty) / 2) <= 0.01, `partial ${tp[0]!.origQty} of ${row.initial_qty}`);
+  f.setPrice("PTK-USDT", 110.5); // the take fills on BingX
+  await e2.reconcileAll();
+  const after = await pool.query("SELECT * FROM ex_trades WHERE id = $1", [row.id]).then((r) => r.rows[0]);
+  assert.equal(after.partial_done, true);
+  assert.equal(Number(after.stop_price), Number(after.entry_price), "stop at break-even");
+  const kinds = (await pool.query("SELECT kind FROM ex_events WHERE trade_id = $1 ORDER BY id", [row.id])).rows.map((r) => r.kind);
+  assert.ok(kinds.includes("partial_filled") && !kinds.includes("partial_close_sent"), kinds.join(","));
+  const market = f.calls.filter((c) => c.path === "/openApi/swap/v2/trade/order" && c.params.symbol === "PTK-USDT" && c.params.type === "MARKET");
+  assert.equal(market.length, 0, "no market partial");
+  const stops = f.orders.filter((o) => o.symbol === "PTK-USDT" && o.type === "STOP_MARKET" && o.status === "NEW");
+  assert.equal(stops.length, 1);
+  assert.ok(Math.abs(stops[0]!.origQty - Number(after.qty)) < 1e-6, "stop covers what is left");
+});

@@ -28,6 +28,7 @@ export function createSimExchange(opts: { equity?: number; prices?: Record<strin
   let rejectTakes = 0;
   let rejectMargin = 0;
   const rateLimited = new Map<string, number>();
+  const emptyAnswers = new Map<string, number>(); // path → answers left with an empty body (BingX «invalid JSON HTTP 200»)
   let rejectMarginType = false;
   let dual = true;
   const maxVal = new Map<string, number>(); // symbol → max position value at the leverage (BingX 101209)
@@ -86,6 +87,8 @@ export function createSimExchange(opts: { equity?: number; prices?: Record<strin
       rateLimited.set(path, left - 1);
       return err(100410, `code:100410:The endpoint trigger frequency limit rule is currently in the disabled period and will be unblocked after ${Date.now() + 300}`);
     }
+    const empty = emptyAnswers.get(path) ?? 0;
+    if (empty > 0) { emptyAnswers.set(path, empty - 1); return "EMPTY"; }
     calls.push({ method, path, params: q });
     const sym = q.symbol;
     switch (`${method} ${path}`) {
@@ -219,6 +222,7 @@ export function createSimExchange(opts: { equity?: number; prices?: Record<strin
     /** The next n margin top-ups are refused by the exchange (test helper). */
     rejectMargin: (n: number) => { rejectMargin = n; },
     rateLimit: (path: string, n: number) => { rateLimited.set(path, n); },
+    emptyAnswer: (path: string, n: number) => { emptyAnswers.set(path, n); },
     rejectMarginType: (v: boolean) => { rejectMarginType = v; },
     setOneWay: () => { dual = false; },
     setMaxPositionValue: (symbol: string, v: number) => { maxVal.set(symbol, v); },

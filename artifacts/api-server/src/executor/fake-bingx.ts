@@ -14,6 +14,7 @@ export function createFakeBingX(opts: { equity?: number; prices?: Record<string,
     const out = sim.handle(req.method!, url.pathname, params);
     if (out === "DROP") { req.socket.destroy(); return; }
     res.writeHead(200, { "content-type": "application/json" });
+    if (out === "EMPTY") { res.end(""); return; }
     res.end(simText(out));
   });
   return {
