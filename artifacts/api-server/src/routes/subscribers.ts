@@ -10,6 +10,7 @@ import { LEVERAGE } from "../executor/accounts";
 import { limitRefusal, positionOverLimit } from "../executor/size-limits";
 import { describePatternSizes, getPatternSizes, parsePatternSizes, patternLabel, patternSizeOverLimit, savePatternSizes, sizeScope } from "../executor/pattern-sizes";
 import { ownerBotEquity } from "../executor/index";
+import { createBingX } from "../executor/bingx";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
@@ -962,9 +963,46 @@ router.post("/journal/subscribers/:id/real", requireJournalSession, requireJourn
   res.json({ subscriber: publicView(result.rows[0] as Row) });
 });
 
+/**
+ * Owner 2026-12-21: the admin sees each subscriber's current balance on BingX (his own key, read only) and, on his
+ * profile, the money that came into / left the futures account. Read at most once a minute per person; the dev
+ * environment asks BingX nothing.
+ */
+type SubBalance = { account: "vst" | "real"; asset: string; equity: number | null; available: number | null; at: string; error: string | null };
+const balanceCache = new Map<number, { at: number; value: SubBalance }>();
+// Fund flow is 13 requests (7-day windows over 90 days): read at most once in 10 minutes per person and account.
+const transferCache = new Map<string, { at: number; rows: Array<{ time: number; amount: number; asset: string }> }>();
+function subscriberClient(row: Row) {
+  const env = subscriberAccount(row) === "real" ? "real" : "vst";
+  return { env, ex: createBingX({ env, key: decryptSecret(row.api_key_encrypted as string), secret: decryptSecret(row.api_secret_encrypted as string) }) } as const;
+}
+async function subscriberBalance(row: Row): Promise<SubBalance | null> {
+  if (row.status !== "approved" || !row.api_key_encrypted || !row.api_secret_encrypted) return null;
+  const account = subscriberAccount(row) === "real" ? "real" : "vst";
+  const asset = account === "real" ? "USDT" : "VST";
+  const hit = balanceCache.get(row.id as number);
+  if (hit && hit.value.account === account && Date.now() - hit.at < 60_000) return hit.value;
+  let value: SubBalance;
+  if (!productionTrading()) value = { account, asset, equity: null, available: null, at: new Date().toISOString(), error: "в dev биржа не запрашивается" };
+  else {
+    try {
+      const b = await Promise.race([
+        subscriberClient(row).ex.balance(),
+        new Promise<never>((_r, rej) => setTimeout(() => rej(new Error("BingX не ответил за 8 с")), 8000)),
+      ]);
+      value = { account, asset, equity: Number.isFinite(b.equity) ? b.equity : null, available: Number.isFinite(b.available) ? b.available : null, at: new Date().toISOString(), error: null };
+    } catch (e) {
+      value = { account, asset, equity: hit?.value.equity ?? null, available: hit?.value.available ?? null, at: hit?.value.at ?? new Date().toISOString(), error: e instanceof Error ? e.message.slice(0, 160) : "не удалось прочитать" };
+    }
+  }
+  balanceCache.set(row.id as number, { at: Date.now(), value });
+  return value;
+}
+
 router.get("/journal/subscribers", requireJournalSession, requireJournalOwner, async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const { rows } = await pool.query("SELECT * FROM subscribers ORDER BY status = 'pending' DESC, requested_at DESC");
+  const balances = new Map<number, SubBalance | null>(await Promise.all((rows as Row[]).map(async (r) => [r.id as number, await subscriberBalance(r).catch(() => null)] as const)));
   // Results of the new trading bot per person and signal source (owner 2026-11-03).
   const ex = await executorStatsByAccount();
   const list = (rows as Row[]).map((row) => {
@@ -981,9 +1019,44 @@ router.get("/journal/subscribers", requireJournalSession, requireJournalOwner, a
       openPositions: (sv?.open ?? 0) + (sr?.open ?? 0),
       bySource,
     };
-    return { ...publicView(row), stats };
+    return { ...publicView(row), stats, balance: balances.get(row.id as number) ?? null };
   });
   res.json({ subscribers: list, keysConfigured: subscriberKeysConfigured() });
+});
+
+async function subscriberRow(id: unknown): Promise<Row | null> {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return ((await pool.query("SELECT * FROM subscribers WHERE id = $1", [n])).rows[0] as Row | undefined) ?? null;
+}
+// The subscriber's profile for the admin: balance, deposits / withdrawals (90 days), all his trades.
+router.get("/journal/subscribers/:id/profile", requireJournalSession, requireJournalOwner, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const row = await subscriberRow(req.params.id);
+  if (!row) return refuse(res, 404, "not_found", "Подписчик не найден");
+  const days = Number(req.query.days ?? 3650);
+  const [balance, trades] = await Promise.all([
+    subscriberBalance(row).catch(() => null),
+    subscriberTrades(row.id as number, { scope: "all", days: Number.isFinite(days) ? days : 3650 }).catch(() => null),
+  ]);
+  let transfers: { from: string; rows: Array<{ time: number; amount: number; asset: string }>; error: string | null } | null = null;
+  if (row.status === "approved" && row.api_key_encrypted && row.api_secret_encrypted) {
+    const to = Date.now(), from = to - 90 * 86_400_000;
+    if (!productionTrading()) transfers = { from: new Date(from).toISOString(), rows: [], error: "в dev биржа не запрашивается" };
+    else {
+      try {
+        const key = `${row.id}:${subscriberAccount(row)}`;
+        const hit = transferCache.get(key);
+        const rowsIn = hit && to - hit.at < 600_000 ? hit.rows
+          : (await subscriberClient(row).ex.income("TRANSFER", from, to)).map(({ time, amount, asset }) => ({ time, amount, asset }));
+        if (!hit || to - hit.at >= 600_000) transferCache.set(key, { at: to, rows: rowsIn });
+        transfers = { from: new Date(from).toISOString(), rows: rowsIn, error: null };
+      } catch (e) {
+        transfers = { from: new Date(from).toISOString(), rows: [], error: e instanceof Error ? e.message.slice(0, 160) : "не удалось прочитать" };
+      }
+    }
+  }
+  res.json({ subscriber: publicView(row), balance, transfers, trades: trades?.trades ?? null, tradesError: trades ? null : "Не удалось загрузить сделки" });
 });
 
 router.post("/journal/subscribers/:id/sources", requireJournalSession, requireJournalOwner, async (req, res) => {

@@ -604,7 +604,22 @@ export function createBingX(opts: { env: Env; key: string; secret: string; fetch
     await call(p, "POST", "/openApi/swap/v2/trade/positionMargin", { symbol: exSymbol(symbol), amount, type: 2, positionSide: side });
   }
 
-  return { env: opts.env, stats, observationSnapshot, contract, resolveSymbol, ticker, balance, positions, ensureHedgeMode, ensureIsolated, maxPositionValue, placeOrder, queryOrder, openOrders, prefetchOpenOrders, cancelOrder, history, closedPositions, addMargin, reduceMargin };
+  /**
+   * The account's fund flow of one type (owner 2026-12-21: deposits / withdrawals = TRANSFER) — read in 7-day windows,
+   * the span BingX answers for one request. Positive = into the futures account, negative = out.
+   */
+  async function income(type: string, fromMs: number, toMs: number, p: Priority = "normal"): Promise<Array<{ time: number; amount: number; asset: string; info: string }>> {
+    const out: Array<{ time: number; amount: number; asset: string; info: string }> = [];
+    const week = 7 * 86_400_000;
+    for (let start = fromMs; start < toMs; start += week) {
+      const d = await call(p, "GET", "/openApi/swap/v2/user/income", { incomeType: type, startTime: start, endTime: Math.min(toMs, start + week - 1), limit: 1000 });
+      for (const r of Array.isArray(d) ? d : []) {
+        out.push({ time: num(r.time), amount: num(r.income), asset: str(r.asset), info: str(r.info) });
+      }
+    }
+    return out.filter((r) => Number.isFinite(r.amount) && r.amount !== 0).sort((x, y) => y.time - x.time);
+  }
+  return { env: opts.env, stats, observationSnapshot, contract, resolveSymbol, ticker, balance, income, positions, ensureHedgeMode, ensureIsolated, maxPositionValue, placeOrder, queryOrder, openOrders, prefetchOpenOrders, cancelOrder, history, closedPositions, addMargin, reduceMargin };
 }
 
 export type BingX = ReturnType<typeof createBingX>;

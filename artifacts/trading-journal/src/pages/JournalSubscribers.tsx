@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SubscriberAccessToggles } from "@/components/SourceToggles";
-import { Check, Pause, Play, ShieldOff, X } from "lucide-react";
+import { Check, ChevronRight, Pause, Play, ShieldOff, X } from "lucide-react";
+import { Link } from "wouter";
+import { BalanceText, type SubBalance } from "./JournalSubscriberProfile";
 import { formatUsdt, toneClass } from "@/lib/performance";
 import { BotBrand, BOT_BRAND_NAMES, BOT_SOURCES, type BotSource } from "@/components/BotBrand";
 import { api, ApiFailure, positionSettingsText, runtimeText, type Subscription } from "@/lib/subscriber-api";
 
 type SrcStat = { closed: number; pnl: number };
-type Row = Subscription & { stats: { closed: number; netUsdt: number; openPositions: number; bySource: { cab: SrcStat; nihilist: SrcStat; btc?: SrcStat } } };
+type Row = Subscription & { balance: SubBalance | null; stats: { closed: number; netUsdt: number; openPositions: number; bySource: { cab: SrcStat; nihilist: SrcStat; btc?: SrcStat } } };
 
 const STATUS: Record<Subscription["status"], { label: string; cls: string }> = {
   pending: { label: "Ждёт решения", cls: "border-amber-400/40 bg-amber-400/10 text-amber-300" },
@@ -156,8 +158,18 @@ export default function JournalSubscribers() {
             <p className="truncate font-bold">{row.name || row.email || `Пользователь #${row.id}`}</p>
             <p className="truncate text-xs text-muted-foreground">{row.email ?? "email не указан"} · заявка {date(row.requestedAt)}</p>
           </div>
-          <span className={`shrink-0 border px-2 py-0.5 text-[11px] font-bold uppercase ${STATUS[row.status].cls}`}>{STATUS[row.status].label}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className={`border px-2 py-0.5 text-[11px] font-bold uppercase ${STATUS[row.status].cls}`}>{STATUS[row.status].label}</span>
+            {row.status === "approved" && (
+              <Link href={`/journal/subscribers/${row.id}`} className="flex h-8 items-center gap-1 border border-primary/50 px-2 text-xs font-bold text-primary">
+                Профиль<ChevronRight className="h-3.5 w-3.5" />
+              </Link>
+            )}
+          </div>
         </div>
+        {row.status === "approved" && (
+          <div className="mt-2 text-sm"><span className="text-[10px] uppercase text-muted-foreground">Баланс BingX </span><BalanceText b={row.balance} /></div>
+        )}
         {row.status === "approved" && (
           <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-5">
             <div><p className="text-[10px] uppercase text-muted-foreground">Ключ</p><p className={row.apiKeyVerifiedAt ? "text-success" : "text-muted-foreground"}>{row.apiKeyVerifiedAt ? `••••${row.apiKeyLast4}` : "нет"}</p></div>

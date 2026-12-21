@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/subscriber-api";
 import { BrandLockup, BrandMark } from "@/components/brand";
 import JournalSubscribers from "./JournalSubscribers";
+import JournalSubscriberProfile from "./JournalSubscriberProfile";
 import SubscriberApp from "./subscriber/SubscriberApp";
 import { useGetJournalAccess, getGetJournalAccessQueryKey } from "@workspace/api-client-react";
 import TradeOverview from "./TradeOverview";
@@ -177,6 +178,7 @@ export default function JournalLayout() {
              <Route path="/journal/strategies"><Redirect to="/journal/bots" /></Route>
              <Route path="/journal/trading"><Redirect to="/journal/bots" /></Route>
              <Route path="/journal/health" component={BotHealth} />
+             <Route path="/journal/subscribers/:id" component={JournalSubscriberProfile} />
              <Route path="/journal/subscribers" component={JournalSubscribers} />
              <Route path="/journal/my-bot">{() => <div className="mx-auto max-w-3xl space-y-4"><MainAccountToggles /></div>}</Route>
              <Route><Redirect to="/journal/bots" /></Route>
