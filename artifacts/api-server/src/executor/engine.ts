@@ -51,6 +51,8 @@ export type SignalIn = {
   signalLeverage?: number | null;
   /** CAB: its exit numbers from the signal (payload.exitRules), owner 2026-12-12 — the REAL policy follows them. */
   cabExit?: CabExit | null;
+  /** The price the source saw at the signal (entryPrice / referencePrice), null when it sent none. */
+  refPrice?: number | null;
 };
 export type CommandIn = {
   commandId: string; sourceSignalId: string; symbol: string; type: "close" | "move_stop" | "cancel_entry" | "position_review";
@@ -62,6 +64,9 @@ export type CommandIn = {
 };
 
 type Runtime = { acct: Account; ex: BingX; locks: Map<string, Promise<unknown>>; hedge?: boolean };
+
+/** BingX may differ from the source's price at the signal by at most this share before the entry is refused. */
+export const PRICE_MISMATCH = 0.03;
 
 /** Owner 2026-11-13: an entry not sent yet is left alone this long (it may wait on BingX limits up to 2 min). */
 export const ENTRY_PREPARE_GRACE_MS = 3 * 60_000;
@@ -76,6 +81,7 @@ export const REASON_TEXT: Record<string, string> = {
   pattern_not_in_strategy: "паттерн не в стратегии",
   stop_beyond_price: "цена уже за стопом",
   no_funds: "не хватает свободной маржи",
+  price_mismatch: "цена на BingX расходится с ценой сигнала больше чем на 3%",
   size_limit: "превышен лимит суммы позиции (CAB до 5 000, Нигилист до 10 000)",
   below_min_quantity: "размер меньше минимального лота",
   below_min_notional: "сумма меньше минимальной на бирже",
@@ -284,6 +290,7 @@ export function createExecutor(deps: {
           ...sigIn,
           symbol: mapped.symbol,
           stop: sigIn.stop * mapped.factor,
+          refPrice: sigIn.refPrice ? sigIn.refPrice * mapped.factor : sigIn.refPrice,
           // Owner 2026-12-12: CAB's per-signal take price (Stealth) is rescaled like the stop.
           cabExit: sigIn.cabExit
             ? { ...sigIn.cabExit, coreTakePrice: sigIn.cabExit.coreTakePrice === null ? null : sigIn.cabExit.coreTakePrice * mapped.factor }
@@ -349,6 +356,13 @@ export function createExecutor(deps: {
       ]);
       const price = sig.side === "long" ? q.ask : q.bid;
       if (!stopValid(sig.side, sig.stop, price)) return skip(rt, t, "stop_beyond_price", true, `цена ${fmt(price)}, стоп ${fmt(sig.stop)}`);
+      // Owner 2026-12-22 (INIT #1768: BingX 0.196 while the market traded 0.232): the same coin cannot differ between
+      // exchanges by percents — when BingX is more than 3 % from the price the source saw at the signal, the contract
+      // is not the coin the source analysed (or its price is broken): no entry, both prices to the owner.
+      if (sig.refPrice && Math.abs(price - sig.refPrice) / sig.refPrice > PRICE_MISMATCH) {
+        return skip(rt, t, "price_mismatch", true,
+          `цена BingX ${fmt(price)}, у источника ${fmt(sig.refPrice)} (${((price / sig.refPrice - 1) * 100).toFixed(1)}%) — похоже, на BingX под этим тикером другой актив`);
+      }
       // A wrong number of zeros would put the stop absurdly far: never trade on it.
       if (sig.symbol !== sigIn.symbol && Math.abs(price - sig.stop) / price > 0.5) {
         return skip(rt, t, "symbol_scale_mismatch", true, `${sigIn.symbol} → ${sig.symbol}: цена ${fmt(price)}, стоп после пересчёта ${fmt(sig.stop)}`);

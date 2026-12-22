@@ -169,6 +169,8 @@ export function parseSignal(b: any, source: Source, now: number): Parsed<SignalI
       signalLeverage: Number.isInteger(num(b.leverage)) && num(b.leverage) >= 1 ? num(b.leverage) : null,
       // CAB (owner 2026-12-12): its exit numbers — the REAL policy follows them, no stored copy of CAB's rules.
       cabExit: source === "cab" ? parseCabExit(b.payload?.exitRules ?? b.exitRules) : null,
+      // The price the source saw at the signal (owner 2026-12-22: checked against BingX before the entry).
+      refPrice: ref > 0 ? ref : null,
     },
   };
 }

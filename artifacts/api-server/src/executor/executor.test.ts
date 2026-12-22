@@ -45,10 +45,11 @@ beforeEach(async () => {
   sent.length = 0;
 });
 
-const sig = (id: number, symbol: string, stop: number, at = Date.now(), ref = stop * 1.1) => {
+// The source's price at the signal is sent only when a test sets it (the bot checks BingX against it, owner 2026-12-22).
+const sig = (id: number, symbol: string, stop: number, at = Date.now(), ref?: number) => {
   const p = parseSignal({
     sourceSignalId: `cab-signal-${id}`, patternId: "liquidation_cascade", confirmationStatus: "confirmed",
-    signalAt: new Date(at).toISOString(), symbol, side: "buy", orderType: "market", quantity: "1", referencePrice: String(ref), stopLoss: String(stop),
+    signalAt: new Date(at).toISOString(), symbol, side: "buy", orderType: "market", quantity: "1", ...(ref ? { referencePrice: String(ref) } : {}), stopLoss: String(stop),
   }, "cab", Date.now());
   assert.ok(p.ok, JSON.stringify(p));
   return p.value;
@@ -1061,4 +1062,25 @@ test("owner 2026-12-18: CAB REAL partial 50% at +10% sits on BingX from the open
   const stops = f.orders.filter((o) => o.symbol === "PTK-USDT" && o.type === "STOP_MARKET" && o.status === "NEW");
   assert.equal(stops.length, 1);
   assert.ok(Math.abs(stops[0]!.origQty - Number(after.qty)) < 1e-6, "stop covers what is left");
+});
+
+test("owner 2026-12-22 (INIT): no entry when BingX is more than 3 % from the source's price at the signal", async (t) => {
+  const f = createFakeBingX({ equity: 10_000, prices: { "IMX-USDT": 0.196 } });
+  const h = await f.start();
+  t.after(async () => { await f.stop(); });
+  const e2 = createExecutor({
+    loadAccounts: async () => [account()], entryAllowed: async () => true,
+    bingx: (a) => createBingX({ env: a.env, key: a.key, secret: a.secret, host: h }),
+    send: async (text) => { sent.push(text); },
+  });
+  const s = { ...sig(93001, "IMXUSDT", 0.17), refPrice: 0.232 };
+  await e2.onSignal(s);
+  const row = await trade(93001);
+  assert.equal(row.status, "skipped");
+  assert.equal(row.reason, "price_mismatch");
+  assert.equal(f.calls.filter((c) => c.path === "/openApi/swap/v2/trade/order").length, 0, "no order sent");
+  // within 3 % it trades as before
+  f.setPrice("IMX-USDT", 0.23);
+  await e2.onSignal({ ...sig(93002, "IMXUSDT", 0.2), refPrice: 0.232 });
+  assert.equal((await trade(93002)).status, "open");
 });
