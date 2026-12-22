@@ -9,6 +9,7 @@ import { Loader2, Play } from "lucide-react";
 import { Link } from "wouter";
 import { OwnerStrategyCard } from "@/components/owner-strategy-card";
 import { StrategyCard, StrategySection, NIHILIST_DESCRIPTIONS } from "@/components/StrategyCard";
+import { ExitRules } from "@/components/ExitRules";
 import { LoadingOrError, useExecutor, type Status } from "@/components/executor-ui";
 import { num } from "@/components/form-bits";
 import { api, ApiFailure } from "@/lib/subscriber-api";
@@ -43,6 +44,7 @@ export default function StrategiesPage() {
           </p>
           <BestPerBotSummary tab={tab} onSelect={choose} />
           {tab === "cab" ? <CabStrategies /> : tab === "nihilist" ? <NihilistStrategies d={d} /> : <BtcMmReport families={d.btc.families} />}
+          <ExitRules source={tab} path="/journal/executor/exit-rules" />
         </>
       )}
     </div>

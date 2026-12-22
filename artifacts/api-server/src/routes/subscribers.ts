@@ -11,6 +11,7 @@ import { limitRefusal, positionOverLimit } from "../executor/size-limits";
 import { describePatternSizes, getPatternSizes, parsePatternSizes, patternLabel, patternSizeOverLimit, savePatternSizes, sizeScope } from "../executor/pattern-sizes";
 import { ownerBotEquity } from "../executor/index";
 import { createBingX } from "../executor/bingx";
+import { sourceExitRules } from "../executor/exit-rules";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
@@ -691,6 +692,13 @@ router.post("/me/telegram", async (req, res) => {
   res.json({ telegramChatId: raw });
 });
 
+// How and where each «as the bot» strategy takes profit (owner 2026-12-22).
+router.get("/me/exit-rules", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  await subscriberFor(req);
+  res.json(await sourceExitRules());
+});
+
 // Which signals the person trades (owner 2026-11-03): CAB, Nihilist or both; Nihilist only when the owner opened it.
 router.get("/me/sources", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -1056,7 +1064,18 @@ router.get("/journal/subscribers/:id/profile", requireJournalSession, requireJou
       }
     }
   }
-  res.json({ subscriber: publicView(row), balance, transfers, trades: trades?.trades ?? null, tradesError: trades ? null : "Не удалось загрузить сделки" });
+  // Owner 2026-12-22: which strategy the subscriber trades, per bot.
+  const chosen = String(row.trade_sources ?? "cab").split(",").filter(Boolean);
+  const nhSrc = await getSourceSettings("nihilist").catch(() => null);
+  const cabStrategy = subscriberTradingStrategy(row);
+  const sizes = cabStrategy?.strategy === "patterns" ? describePatternSizes(await getPatternSizes(sizeScope(row.id as number)).catch(() => ({}))) : "";
+  const strategies = {
+    size: sizeText(row),
+    cab: chosen.includes("cab") ? `${cabStrategy ? describeTradingStrategy(cabStrategy) : "—"}${sizes ? `\nРазмеры по паттернам: ${sizes}` : ""}${subscriberAccount(row) === "real" ? "\nНа реальном счёте: 50% на +10%, остальное по цифрам CAB" : ""}` : null,
+    nihilist: chosen.includes("nihilist") && nhSrc ? describeNihilistSettings(await getNihilistSettings(`sub-${row.id}`, nhSrc.strategy)) : null,
+    btc: chosen.includes("btc") ? describeBtcMm(await getBtcMm(`sub-${row.id}`)) : null,
+  };
+  res.json({ subscriber: publicView(row), strategies, balance, transfers, trades: trades?.trades ?? null, tradesError: trades ? null : "Не удалось загрузить сделки" });
 });
 
 router.post("/journal/subscribers/:id/sources", requireJournalSession, requireJournalOwner, async (req, res) => {

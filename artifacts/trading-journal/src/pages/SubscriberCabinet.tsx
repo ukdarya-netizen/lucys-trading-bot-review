@@ -1,4 +1,5 @@
 import { TradeWarnings } from "@/components/TradeWarnings";
+import { ExitRules } from "@/components/ExitRules";
 import { limitMoney, overLimit, POSITION_LIMITS } from "@/lib/position-limits";
 import { useState, type ReactNode } from "react";
 import { CAB_EXITS, CAB_PATTERNS, CAB_PERIODS, d8, nhDatasets, NH_SIDES, ResultLine, useCabReport, useNihilistReport } from "./subscriber/SubBots";
@@ -253,6 +254,7 @@ function StrategyStep({ sub, choices, patternSizes, onChanged }: { sub: Subscrip
               {info.error ? `Не удалось загрузить настройки: ${(info.error as Error).message}` : "Загрузка настроек Нигилиста…"}
             </p>
         )}
+        <div className="mt-3"><ExitRules source={active} path="/me/exit-rules" /></div>
       </div>
       {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
     </Step>

@@ -7,11 +7,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "wouter";
 import { ArrowLeft } from "lucide-react";
 import { api, type Subscription } from "@/lib/subscriber-api";
+import { BOT_BRAND_NAMES } from "@/components/BotBrand";
 import { coin, formatPercent, formatUsdt, Kpi, px, SUB_ASSET, toneClass, TradeTitle, type SubTrade } from "./subscriber/shared";
 
 export type SubBalance = { account: "vst" | "real"; asset: string; equity: number | null; available: number | null; at: string; error: string | null };
 type Profile = {
   subscriber: Subscription;
+  strategies?: { size: string; cab: string | null; nihilist: string | null; btc: string | null };
   balance: SubBalance | null;
   transfers: { from: string; rows: Array<{ time: number; amount: number; asset: string }>; error: string | null } | null;
   trades: SubTrade[] | null;
@@ -74,7 +76,7 @@ export default function JournalSubscriberProfile() {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <h1 className="truncate text-lg font-bold">{d.subscriber.name || d.subscriber.email || `Пользователь #${d.subscriber.id}`}</h1>
-              <p className="truncate text-xs text-muted-foreground">{d.subscriber.email ?? "email не указан"} · торговля {d.subscriber.tradingEnabled ? "включена" : "выключена"} · {d.subscriber.strategyText ?? "—"}</p>
+              <p className="truncate text-xs text-muted-foreground">{d.subscriber.email ?? "email не указан"} · торговля {d.subscriber.tradingEnabled ? "включена" : "выключена"}</p>
             </div>
             {hasAccounts.length > 1 && (
               <div className="inline-grid grid-cols-2 border border-border">
@@ -85,6 +87,21 @@ export default function JournalSubscriberProfile() {
               </div>
             )}
           </div>
+
+          {d.strategies && (
+            <div className="border border-border bg-card p-3 text-sm" data-testid="subscriber-strategies">
+              <p className="text-[11px] uppercase text-muted-foreground">Стратегии подписчика</p>
+              <p className="mt-1 text-xs">Размер сделки по умолчанию: <b>{d.strategies.size}</b></p>
+              <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                {([["cab", BOT_BRAND_NAMES.cab], ["nihilist", BOT_BRAND_NAMES.nihilist], ["btc", BOT_BRAND_NAMES.btc]] as const).map(([k, name]) => (
+                  <div key={k} className="border border-border p-2 text-xs">
+                    <p className="font-bold">{name}</p>
+                    <p className="mt-1 whitespace-pre-line text-muted-foreground">{d.strategies![k] ?? "не торгует"}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="border border-border bg-card p-3">

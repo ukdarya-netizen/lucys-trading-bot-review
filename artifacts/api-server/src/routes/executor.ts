@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { requireJournalOwner, requireJournalSession } from "../middlewares/journalAccess";
 import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, saveNihilistSettings, saveSourceSettingsFrom } from "../executor";
 import { btcMmReport, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
+import { sourceExitRules } from "../executor/exit-rules";
 import { isBot } from "../executor/accounts";
 import { listSignals, ownerAccountInfo, saveOwnerAccount, setOwnerBotTrading } from "../executor/owner-account";
 import {
@@ -310,4 +311,10 @@ router.get("/journal/executor/cab-report", requireJournalSession, requireJournal
   const out = await cabReportFor(req.query.days);
   res.status(out.status).json(out.body);
 });
+// How and where each «as the bot» strategy takes profit, from the sources' latest signals (owner 2026-12-22).
+router.get("/journal/executor/exit-rules", requireJournalSession, requireJournalOwner, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(await sourceExitRules());
+});
+
 export default router;
