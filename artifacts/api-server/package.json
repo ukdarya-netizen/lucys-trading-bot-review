@@ -5,14 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "export NODE_ENV=development && pnpm run build && pnpm run start",
-    "worker:dev": "export NODE_ENV=development && pnpm run build && pnpm run worker",
-    "build": "node ./check-recovery-bindings.mjs && node ./build.mjs",
-    "check:recovery-bindings": "node ./check-recovery-bindings.mjs",
+    "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
-    "worker": "node --enable-source-maps ./dist/worker.mjs",
-    "test:reliability": "node --import tsx --test src/lib/paper-executor.test.ts src/lib/manual-paper-close.test.ts",
-    "test:api-schema": "node --import tsx --test src/lib/api-schema.test.ts",
-    "test:testnet": "node --import tsx --test src/lib/testnet-execution.test.ts",
+    "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

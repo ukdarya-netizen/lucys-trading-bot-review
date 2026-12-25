@@ -12,7 +12,7 @@
  *   sub-<id>-real  — approved subscribers with real_allowed, verified real key,
  *                    and trading started on REAL (only with EXECUTOR_SUBSCRIBERS=1).
  */
-import { createDecipheriv, createHash } from "node:crypto";
+import { decryptSecret } from "../lib/subscriber-keys";
 import { pool } from "@workspace/db";
 import { resolveStrategy, type Strategy } from "./plan";
 import type { Env } from "./bingx";
@@ -31,16 +31,6 @@ export type Account = {
   /** Signal sources this account opens trades for (a subscriber picks CAB, Nihilist or both; the owner sets an account per bot). */
   sources: Set<string>;
 };
-
-export function decryptSecret(stored: string, secret = process.env.SUBSCRIBER_KEYS_SECRET): string {
-  if (typeof secret !== "string" || secret.length < 32) throw new Error("SUBSCRIBER_KEYS_SECRET missing");
-  const key = createHash("sha256").update(`cab-subscriber-keys:${secret}`).digest();
-  const parts = stored.split(":");
-  if (parts.length !== 4 || parts[0] !== "v1") throw new Error("unsupported encrypted secret");
-  const d = createDecipheriv("aes-256-gcm", key, Buffer.from(parts[1]!, "base64url"));
-  d.setAuthTag(Buffer.from(parts[2]!, "base64url"));
-  return Buffer.concat([d.update(Buffer.from(parts[3]!, "base64url")), d.final()]).toString("utf8");
-}
 
 async function ownerStrategyRow(): Promise<{ strategy: string; pattern_exit: string | null; patterns: string | null } | null> {
   try {

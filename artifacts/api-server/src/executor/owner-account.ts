@@ -5,8 +5,7 @@
  * Also the list of received signals with what each account did with them.
  */
 import { pool } from "@workspace/db";
-// @ts-expect-error JavaScript module of the bot.
-import { encryptSecret, forbiddenPermissions, plausibleBingXKey, readBingXKeyPermissions, subscriberKeysConfigured } from "../bullet-bot/subscriber-keys.mjs";
+import { encryptSecret, forbiddenPermissions, plausibleBingXKey, readBingXKeyPermissions, subscriberKeysConfigured } from "../lib/subscriber-keys";
 import { createBingX, type Env } from "./bingx";
 import { REASON_TEXT } from "./engine";
 import { ensureExecutorTables } from "./store";

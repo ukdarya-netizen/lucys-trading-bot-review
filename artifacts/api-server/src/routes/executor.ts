@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { requireJournalOwner, requireJournalSession } from "../middlewares/journalAccess";
-import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, saveNihilistSettings, saveSourceSettingsFrom } from "../executor";
+import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, saveSourceSettingsFrom } from "../executor";
 import { btcMmReport, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { sourceExitRules } from "../executor/exit-rules";
 import { isBot } from "../executor/accounts";
@@ -15,7 +15,6 @@ import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings
 import { telegramSender } from "../executor/telegram";
 import { getSourceSettings, type SourceSettings } from "../executor/store";
 import { getResult, putResult } from "../executor/strategy-results";
-import { getSecurityHealth } from "../lib/security-monitor";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
 const router: IRouter = Router();
@@ -99,10 +98,6 @@ router.get("/journal/executor/health", requireJournalSession, requireJournalOwne
   res.setHeader("Cache-Control", "no-store");
   res.json(await executorHealth());
 });
-router.get("/journal/executor/security", requireJournalSession, requireJournalOwner, (_req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  res.json(getSecurityHealth());
-});
 router.get("/journal/executor/trades/:id", requireJournalSession, requireJournalOwner, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const id = Number(req.params.id);
@@ -128,12 +123,6 @@ router.post("/journal/executor/nihilist-sides", requireJournalSession, requireJo
       .catch(() => req.log.warn("Nihilist cabinet notice failed"));
   }
   res.json({ settings });
-});
-router.post("/journal/executor/nihilist-settings", requireJournalSession, requireJournalOwner, async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const out = await saveNihilistSettings(req.body);
-  if (!out.ok) { res.status(400).json({ error: { code: out.code, message: out.message ?? "Неверные настройки" } }); return; }
-  res.json(out.settings);
 });
 /**
  * Owner 2026-12-08 (CAB real trading switched on three times, no Telegram): every change in the owner's

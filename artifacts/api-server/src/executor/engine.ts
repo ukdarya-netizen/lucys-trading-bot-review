@@ -31,7 +31,6 @@ import {
   activeTrades, commandsForSignal, createTrade, event, getSourceSettings, symbolBusy, tradeById, tradesForSignal, updateTrade,
   updateTradeCommandSequence, type Trade,
 } from "./store";
-import { productionTrading } from "./trading-controls";
 import { fmt, pct, type Sender } from "./telegram";
 import { cancelKey, closeLine, isCancelReason, resultLine, sourceCloseKey, stopCloseKey, stopKindFor, stopMoveLine, type StopKind } from "./texts";
 import { parseCommand } from "./intake";
@@ -143,10 +142,11 @@ export function createExecutor(deps: {
   const SRC: Record<string, string> = { cab: "CAB", nihilist: "Нигилист", btc: "Bitcoin MM" };
   const head = (rt: Runtime, t: { symbol: string; source?: string }) =>
     `${t.source ? `${SRC[t.source] ?? t.source} · ` : ""}${t.symbol.replace(/-?USDT$/, "")} · ${rt.acct.label}`;
-  const say = async (rt: Runtime, text: string) => {
+  /** To the owner's Telegram and, for a subscriber's account, to his own (`forSubscriber` when his text differs). */
+  const say = async (rt: Runtime, text: string, forSubscriber: string = text) => {
     const sends: Promise<unknown>[] = [deps.send(text).catch(() => undefined)];
     if (rt.acct.subscriberId !== null && deps.notifyAccount) {
-      const safeText = text.replace(
+      const safeText = forSubscriber.replace(
         /((?:api[_ -]?(?:key|secret)|(?:access[_ -]?)?token|secret|signature|authorization)\s*[:=]\s*["']?)[^\s,;"']+/gi,
         "$1[hidden]",
       );
@@ -264,7 +264,9 @@ export function createExecutor(deps: {
     await skip(rt, t, "size_limit", false, `позиция ≈ ${Math.round(b.position)} ${asset}, лимит ${b.limit} ${asset}`);
     await event(rt.acct.id, t, "size_limit", { source: b.source, position: b.position, limit: b.limit, margin, leverage, asset });
     if (told.rowCount) return;
-    await say(rt, `${head(rt, t)}\n${limitPauseText(b, asset, margin, leverage, OWNER_NAME)}`);
+    // Owner 2026-12-06: the subscriber sees the bots' public names.
+    await say(rt, `${head(rt, t)}\n${limitPauseText(b, asset, margin, leverage, OWNER_NAME)}`,
+      `${t.symbol.replace(/-?USDT$/, "")} · ${rt.acct.label}\n${limitPauseText(b, asset, margin, leverage, PUBLIC_NAME)}`);
   }
 
   const clientId = (rt: Runtime, sourceSignalId: string) =>

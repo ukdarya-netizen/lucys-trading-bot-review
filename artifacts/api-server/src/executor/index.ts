@@ -24,6 +24,7 @@ import { getNihilistSettings } from "./nihilist-settings";
 import { missingSourceSignals, sourceActionKind, type SourceSyncStatus } from "./source-state";
 import { pumpTelegram, telegramOutboxStatus, telegramSender } from "./telegram";
 import { getSecurityHealth } from "../lib/security-monitor";
+import { send as sendSubscriberTelegram } from "../lib/subscriber-bot";
 
 export const executorEnabled = () => process.env.EXECUTOR_V2 === "1";
 const CAB_SYNC_URL = "https://crypto-alt-bullet.replit.app/api/trading/position-sync";
@@ -181,8 +182,7 @@ export async function startExecutor(log: (msg: string, extra?: unknown) => void)
       const r = await pool.query("SELECT telegram_chat_id FROM subscribers WHERE id = $1", [a.subscriberId]);
       const chat = r.rows[0]?.telegram_chat_id ?? null;
       if (!chat) return;
-      const { send } = await import("../lib/subscriber-bot");
-      const sent = await send(chat, text);
+      const sent = await sendSubscriberTelegram(chat, text);
       if (!sent) log("executor: subscriber Telegram notice was not accepted", { subscriberId: a.subscriberId });
     },
     sourceSyncStatus: (source) => syncState[source],

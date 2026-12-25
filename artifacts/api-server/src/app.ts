@@ -4,7 +4,6 @@ import pinoHttp from "pino-http";
 import { clerkMiddleware } from "@clerk/express";
 import { publishableKeyFromHost } from "@clerk/shared/keys";
 import router from "./routes";
-import { botRequestHandler } from "./bullet-bot/bot-runtime.mjs";
 import { executorEnabled, executorRequestHandler } from "./executor";
 import { INTAKE_PATHS } from "./executor/intake";
 import { logger } from "./lib/logger";
@@ -45,20 +44,12 @@ app.use(
   clerkProxyMiddleware(),
 );
 app.use(cors({ credentials: true, origin: true }));
-// Bullet already sends to the original ingress URL. Route its POST to the new
-// PAPER bot before the JSON parser consumes the raw body. Historical GET routes
-// remain on the legacy receiver, but it no longer accepts new signals.
+// Signals and commands from the sources go straight to the executor, before the JSON parser
+// consumes the raw body (the intake checks each source's signature on it).
 app.use((req, res, next) => {
-  // New executor (owner 2026-11-02): signals and commands go straight to it.
-  if (executorEnabled() && req.method === "POST" && INTAKE_PATHS.has(req.path)) {
-    executorRequestHandler(req, res);
-    return;
-  }
-  if (req.path.startsWith("/api/bot/") ||
-      (req.path === "/api/trading/signals" && req.method === "POST") ||
-      req.path === "/api/trading/commands" ||
-      req.path === "/api/trading/reset") {
-    botRequestHandler(req, res);
+  if (req.method === "POST" && INTAKE_PATHS.has(req.path)) {
+    if (executorEnabled()) executorRequestHandler(req, res);
+    else res.status(503).json({ error: "executor_disabled" });
     return;
   }
   next();

@@ -6,8 +6,7 @@ if (!/@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL ?? "")) {
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { pool } from "@workspace/db";
-// @ts-expect-error JavaScript module of the bot.
-import { ensureSubscribersTable } from "../bullet-bot/subscriber-trading.mjs";
+import { ensureSubscribersTable } from "./subscribers";
 import { decide, expiryPass, handleUpdate } from "./subscriber-bot";
 
 const calls: Array<{ method: string; body: any }> = [];

@@ -469,7 +469,7 @@ test("Nihilist allocation and strategy come from its source settings", async () 
   await pool.query("DELETE FROM ex_source_settings");
 });
 
-test("Nihilist «Полный фикс на +5%»: take on the exchange, Nihilist's stop moves ignored, closed by the take and named so", async () => {
+test("Nihilist «Полный фикс на +5%»: take on the exchange, Nihilist's tighter stop followed (owner 2026-11-16), closed by the take and named so", async () => {
   const { saveSourceSettings } = await import("./store");
   await saveSourceSettings({ source: "nihilist", enabled: true, allocationMode: "percent", allocationValue: 1, strategy: "take5", subscribers: false });
   fake.setPrice("BIRB-USDT", 100);
@@ -477,7 +477,7 @@ test("Nihilist «Полный фикс на +5%»: take on the exchange, Nihilis
   let t = await nhTrade(41);
   assert.equal(t.status, "open"); assert.equal(Number(t.take_pct), 5);
   await ex.onCommand(nhCmd(41, 1, "move_stop", { reason: "breakeven", stopPrice: "99" }));
-  assert.equal(Number((await nhTrade(41)).stop_price), 91, "Nihilist's move is not followed");
+  assert.equal(Number((await nhTrade(41)).stop_price), 99, "Nihilist's tighter stop is followed under every strategy");
   fake.setPrice("BIRB-USDT", 106);
   await ex.reconcileAll();
   t = await nhTrade(41);
@@ -762,7 +762,7 @@ test("owner 2026-12-11: CAB «По паттернам» — a pattern trades its
   strategy = resolveStrategy({ strategy: "take5" });
 });
 
-test("source-sync failures and unsettled trades never report a match; three fresh clean passes confirm recovery once", async (t) => {
+test("source-sync failures, unsettled trades and clean passes never send a match notice (owner 2026-11-12: no «all match» messages)", async (t) => {
   const reconciliationFake = createFakeBingX({ equity: 10_000, prices: { "RECON-USDT": 100 } });
   const reconciliationHost = await reconciliationFake.start();
   t.after(async () => { await reconciliationFake.stop(); });
@@ -846,10 +846,8 @@ test("source-sync failures and unsettled trades never report a match; three fres
       now: () => reconciliationNow,
     });
     await reconciler.reconcileAll();
-    assert.equal(sent.filter((text) => text.includes("Сверка подтверждена")).length, pass === 2 ? 1 : 0);
+    assert.equal(hasMatchNotice(), false, "clean passes are not announced");
   }
-  await reconciler.reconcileAll();
-  assert.equal(sent.filter((text) => text.includes("Сверка подтверждена")).length, 1, "a matched account is notified only once");
 
   reconciliationFake.setPrice("RECON-USDT", 90);
   await reconciler.reconcileAll();

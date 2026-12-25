@@ -13,7 +13,6 @@ import { ownerBotEquity } from "../executor/index";
 import { createBingX } from "../executor/bingx";
 import { sourceExitRules } from "../executor/exit-rules";
 import { BTC_MAX_LEVERAGE, FAMILIES, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
-import { closeReasonText } from "../executor/texts";
 import { subscriberTrades } from "../lib/subscriber-trades";
 import { cabReportFor, nihilistReport } from "./executor";
 import { nihilistStrategies, nihilistStrategy } from "../executor/plan";
@@ -39,23 +38,11 @@ async function executorStatsByAccount(): Promise<Map<string, Record<StatSrc, Src
   return out;
 }
 import { requireJournalOwner, requireJournalSession } from "../middlewares/journalAccess";
-import { vstPerformanceRow } from "../lib/vst-performance";
-// @ts-expect-error JavaScript module of the bot.
-import { decryptSecret, encryptSecret, forbiddenPermissions, plausibleBingXKey, readBingXKeyPermissions, subscriberKeysConfigured } from "../bullet-bot/subscriber-keys.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { REAL_ACCOUNT_CAPABILITY, createBingXLiveApi } from "../bullet-bot/bingx-live-api.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { SUBSCRIBER_STRATEGIES, ensureSubscribersTable, subscriberAccount, subscriberSchema, subscriberTelegramLabel, subscriberTradingStrategy } from "../bullet-bot/subscriber-trading.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { postTelegramMessage, redactTelegramError, validateTelegramCredentials } from "../bullet-bot/telegram-client.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { EXIT_CHOICES, TRADE_PATTERNS, TRADE_PATTERN_LABELS, describeTradingStrategy, resolveTradingStrategy } from "../bullet-bot/trading-strategy.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { loadOwnerStrategy, saveOwnerStrategy } from "../bullet-bot/owner-trading-strategy.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { loadStrategyPaper } from "../bullet-bot/strategy-paper.mjs";
-// @ts-expect-error JavaScript module of the bot.
-import { ALLOCATION_LIMITS, SUBSCRIBER_LEVERAGE_CHOICES, normalizePositionProfile } from "../bullet-bot/vst-position-profile.mjs";
+import { decryptSecret, encryptSecret, forbiddenPermissions, plausibleBingXKey, readBingXKeyPermissions, subscriberKeysConfigured } from "../lib/subscriber-keys";
+import { ALLOCATION_LIMITS, SUBSCRIBER_LEVERAGE_CHOICES, SUBSCRIBER_STRATEGIES, ensureSubscribersTable, normalizePositionProfile, subscriberAccount, subscriberTelegramLabel, subscriberTradingStrategy } from "../lib/subscribers";
+import { postTelegramMessage, redactTelegramError, validateTelegramCredentials } from "../lib/telegram-client";
+import { EXIT_CHOICES, TRADE_PATTERNS, TRADE_PATTERN_LABELS, describeTradingStrategy, resolveTradingStrategy } from "../lib/trading-strategy";
+import { loadOwnerStrategy, saveOwnerStrategy } from "../lib/owner-strategy";
 
 /**
  * Subscribers (owner's family first):
@@ -310,23 +297,10 @@ function refuse(res: Response, status: number, code: string, message: string) {
   res.status(status).json({ error: { code, message } });
 }
 
-async function schemaExists(id: number, account: string): Promise<boolean> {
-  const result = await pool.query(
-    "SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'vst_positions'",
-    [subscriberSchema(id, account)],
-  );
-  return Boolean(result.rowCount);
-}
-
-/** Read-only balance check of a key on the REAL BingX account (USDT). */
+/** Read-only balance check of a key on the REAL BingX account (USDT); throws when BingX refuses the key. */
 async function realAccountBalance(key: string, secret: string): Promise<string | null> {
-  const api = createBingXLiveApi({
-    environment: "vst", account: REAL_ACCOUNT_CAPABILITY,
-    credentials: () => ({ key, secret }), writePermission: () => false,
-  });
-  const balance = await api.getBalance();
-  const row = (balance as { balance?: { balance?: string; equity?: string } } | null)?.balance;
-  return row?.balance ?? row?.equity ?? null;
+  const { equity } = await createBingX({ env: "real", key, secret }).balance();
+  return Number.isFinite(equity) ? String(equity) : null;
 }
 
 /** Equity of the subscriber's current account (VST or REAL) with his own key; null when it cannot be read. */
@@ -334,14 +308,8 @@ async function subscriberEquity(row: Row): Promise<number | null> {
   if (!row.api_key_encrypted || !row.api_secret_encrypted) return null;
   const key = decryptSecret(row.api_key_encrypted as string);
   const secret = decryptSecret(row.api_secret_encrypted as string);
-  if (subscriberAccount(row) === "real") {
-    const v = Number(await realAccountBalance(key, secret));
-    return Number.isFinite(v) ? v : null;
-  }
-  const api = createBingXLiveApi({ environment: "vst", credentials: () => ({ key, secret }), writePermission: () => false });
-  const b = (await api.getBalance() as { balance?: { balance?: string; equity?: string } } | null)?.balance;
-  const v = Number(b?.equity ?? b?.balance);
-  return Number.isFinite(v) ? v : null;
+  const { equity } = await createBingX({ env: subscriberAccount(row), key, secret }).balance();
+  return Number.isFinite(equity) ? equity : null;
 }
 
 /**
@@ -380,24 +348,17 @@ async function sizeLimitPause(row: Row): Promise<Array<{ source: string; positio
   return r.rows.map((x: any) => ({ source: x.source, position: Number(x.position), limit: Number(x.lim), asset: x.asset, at: new Date(x.created_at).toISOString() }));
 }
 
-/** Open positions on BOTH accounts (a switched-away account may still be closing trades). */
+/**
+ * Open positions of the person in the executor on BOTH accounts (a switched-away account may still be
+ * closing trades). Before 2026-12-25 this read the old bot's per-subscriber schemas, which the executor
+ * never writes, so the key / account guards always saw 0.
+ */
 async function openPositionsAnywhere(id: number): Promise<number> {
-  const [vst, real] = await Promise.all([performance(id, "vst"), performance(id, "real")]);
-  return vst.openPositions + real.openPositions;
-}
-
-async function performance(id: number, account = "vst") {
-  if (!(await schemaExists(id, account))) return { trades: [], openPositions: 0 };
-  const schema = subscriberSchema(id, account) as string;
-  const [closed, open] = await Promise.all([
-    pool.query(
-      `SELECT p.source_signal_id, p.symbol, p.snapshot, p.updated_at, s.body->>'patternId' AS pattern_id
-       FROM ${schema}.vst_positions p LEFT JOIN ${schema}.vst_signals s ON s.source_signal_id = p.source_signal_id
-       WHERE p.status = 'closed' ORDER BY p.updated_at DESC LIMIT 2000`,
-    ),
-    pool.query(`SELECT count(*)::int AS n FROM ${schema}.vst_positions WHERE status IN ('open','closing','unknown')`),
-  ]);
-  return { trades: closed.rows.map(vstPerformanceRow), openPositions: open.rows[0]?.n ?? 0 };
+  const r = await pool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM ex_trades
+     WHERE account_id = ANY($1::text[]) AND status IN ('open','closing','opening','unknown')`,
+    [[`sub-${id}-vst`, `sub-${id}-real`]]);
+  return r.rows[0]?.n ?? 0;
 }
 
 // The table creates itself on first use (no drizzle push needed).
@@ -430,32 +391,7 @@ router.get("/me/subscription", async (req, res) => {
   });
 });
 
-router.get("/me/strategy-paper", async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const row = await subscriberFor(req);
-  if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-  res.json(await loadStrategyPaper(pool, { patterns: patternsQuery(req), days: daysQuery(req) }));
-});
 
-// The person's trades in the new trading bot, by signal source (owner 2026-11-03).
-router.get("/me/results", async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const row = await subscriberFor(req);
-  if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-  try {
-    const { rows } = await pool.query(
-      `SELECT source, symbol, side, status, close_reason, pnl, pnl_pct, opened_at, closed_at FROM ex_trades
-       WHERE account_id = ANY($1::text[]) AND status IN ('open','closing','closed') ORDER BY coalesce(closed_at, opened_at) DESC NULLS LAST LIMIT 300`,
-      [[`sub-${row.id}-vst`, `sub-${row.id}-real`]]);
-    res.json({ trades: rows.map((t: any) => ({
-      source: t.source, symbol: t.symbol, side: t.side, status: t.status, closeReason: t.close_reason,
-      closeText: t.close_reason ? closeReasonText(t.close_reason, t.source) : null,
-      pnl: t.pnl === null ? null : Number(t.pnl), pnlPct: t.pnl_pct === null ? null : Number(t.pnl_pct), openedAt: t.opened_at, closedAt: t.closed_at,
-    })) });
-  } catch {
-    res.json({ trades: [] });
-  }
-});
 
 // Owner 2026-11-06: the subscriber's own positions and history for the subscriber pages (own accounts only).
 router.get("/me/trades", async (req, res) => {
@@ -488,13 +424,6 @@ router.get("/me/bot-report/nihilist", async (req, res) => {
   res.status(out.status).json(out.body);
 });
 
-router.get("/me/performance", async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const row = await subscriberFor(req);
-  if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-  const perf = await performance(row.id, subscriberAccount(row));
-  res.json({ ...perf, openPositions: await openPositionsAnywhere(row.id) });
-});
 
 router.post("/me/api-key", async (req, res) => {
   const row = await subscriberFor(req);
@@ -531,14 +460,9 @@ router.post("/me/api-key", async (req, res) => {
       "У ключа включён вывод или перевод средств. Создайте ключ только с правами «чтение» и «торговля фьючерсами».");
   }
   // 2) Read-only check on the VST demo account with this exact key.
-  const api = createBingXLiveApi({
-    environment: "vst",
-    credentials: () => ({ key: apiKey, secret: apiSecret }),
-    writePermission: () => false,
-  });
-  let balance: unknown = null;
+  let balanceVst: number | null = null;
   try {
-    balance = await api.getBalance();
+    balanceVst = (await createBingX({ env: "vst", key: apiKey, secret: apiSecret }).balance()).equity;
   } catch (error) {
     const message = error instanceof Error ? error.message : "BingX error";
     await pool.query("UPDATE subscribers SET api_key_error = $2, updated_at = now() WHERE id = $1",
@@ -557,14 +481,13 @@ router.post("/me/api-key", async (req, res) => {
      WHERE id = $1`,
     [row.id, encryptSecret(apiKey), encryptSecret(apiSecret), apiKey.slice(-4), keyIsOwnerMain, realOk],
   );
-  const vst = (balance as { balance?: { balance?: string; equity?: string } } | null)?.balance;
   notifyOwner(row, [`Ключ BingX сохранён (••••${apiKey.slice(-4)}).`,
     `Демо-счёт: ключ подходит. Реальный счёт: ${realOk ? "ключ подходит" : "ключ НЕ принят"}.`]);
   await notifySubscriber(row, [
     "✅ Ключ BingX сохранён и проверен.",
     `VST: ключ подходит. REAL: ${realOk ? "ключ подходит" : "ключ не подтверждён"}.`,
   ], req);
-  res.json({ verified: true, balanceVst: vst?.balance ?? vst?.equity ?? null, balanceReal, realVerified: realOk });
+  res.json({ verified: true, balanceVst: balanceVst === null ? null : String(balanceVst), balanceReal, realVerified: realOk });
 });
 
 router.delete("/me/api-key", async (req, res) => {
@@ -589,10 +512,8 @@ router.delete("/me/api-key", async (req, res) => {
 function strategyChoices() {
   return {
     strategies: Object.entries(strategies).map(([id, s]) => ({ id, label: s.label })),
-    exits: Object.entries(EXIT_CHOICES as Record<string, { label: string }>)
-      .map(([id, e]) => ({ id, label: e.label })),
-    patterns: (TRADE_PATTERNS as string[]).map((id) => ({
-      id, label: (TRADE_PATTERN_LABELS as Record<string, string>)[id] })),
+    exits: Object.entries(EXIT_CHOICES).map(([id, e]) => ({ id, label: e.label })),
+    patterns: TRADE_PATTERNS.map((id) => ({ id, label: TRADE_PATTERN_LABELS[id] })),
   };
 }
 
@@ -915,19 +836,6 @@ router.get("/journal/trading-strategy", requireJournalSession, requireJournalOwn
   });
 });
 
-// Background PAPER per strategy (% to the deposit), same for owner and subscribers.
-function daysQuery(req: Request): number | null {
-  const days = Number(req.query.days);
-  return [7, 30, 90].includes(days) ? days : null;
-}
-function patternsQuery(req: Request): string[] {
-  const raw = typeof req.query.patterns === "string" ? req.query.patterns : "";
-  return raw.split(",").map((p) => p.trim()).filter((p) => (TRADE_PATTERNS as string[]).includes(p)).slice(0, 3);
-}
-router.get("/journal/strategy-paper", requireJournalSession, requireJournalOwner, async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  res.json(await loadStrategyPaper(pool, { patterns: patternsQuery(req), days: daysQuery(req) }));
-});
 
 router.post("/journal/trading-strategy", requireJournalSession, requireJournalOwner, async (req, res) => {
   const choice = strategyChoiceFrom(req.body);

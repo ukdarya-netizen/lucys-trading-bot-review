@@ -14,46 +14,42 @@ beforeEach(async () => {
   process.env.EXECUTOR_SUBSCRIBERS = "0";
   await ensureExecutorTables();
   await pool.query("DELETE FROM ex_owner_account");
+  await pool.query("DELETE FROM ex_source_settings WHERE source LIKE '\\_\\_owner\\_account\\_%'");
   await pool.query("DELETE FROM ex_trades WHERE account_id LIKE 'owner-%'");
 });
 
-test("owner account: PAPER needs no key; VST and REAL use the key saved in the cabinet; REAL needs a confirmation", async () => {
+test("owner account: each bot gets its own account; PAPER needs no key; REAL needs a confirmation", async () => {
   assert.deepEqual(await loadAccounts(), []); // nothing chosen, no key in Secrets: no account (as «Счетов нет»)
-  let r = await saveOwnerAccount({ mode: "paper" }, okCheck);
+  assert.equal((await saveOwnerAccount({ mode: "paper" }, okCheck)).ok, false); // an account is always chosen for a bot
+  let r = await saveOwnerAccount({ source: "cab", mode: "paper" }, okCheck);
   assert.ok(r.ok);
   let acc = await loadAccounts();
   assert.equal(acc[0]?.id, "owner-paper");
   assert.equal(acc[0]?.paper, true);
+  assert.deepEqual([...acc[0]!.sources], ["cab"]);
 
-  r = await saveOwnerAccount({ mode: "real", apiKey: KEY, apiSecret: SECRET }, okCheck);
-  assert.ok(!r.ok && r.status === 400);
-  r = await saveOwnerAccount({ mode: "real", apiKey: KEY, apiSecret: SECRET, confirmReal: true }, okCheck);
-  assert.ok(r.ok && r.info.mode === "real" && r.info.keyLast4 === "AAAA");
+  assert.ok((await saveOwnerAccount({ source: "nihilist", mode: "paper" }, okCheck)).ok);
+  r = await saveOwnerAccount({ source: "nihilist", mode: "real", apiKey: KEY, apiSecret: SECRET }, okCheck);
+  assert.ok(!r.ok && r.status === 400); // REAL without the confirmation
+  r = await saveOwnerAccount({ source: "nihilist", mode: "vst", apiKey: KEY, apiSecret: SECRET }, okCheck);
+  assert.ok(r.ok && r.info.keyLast4 === "AAAA");
   acc = await loadAccounts();
-  assert.equal(acc[0]?.id, "owner-real");
-  assert.equal(acc[0]?.env, "real");
-  assert.equal(acc[0]?.key, KEY);
+  const vst = acc.find((a) => a.id === "owner-vst");
+  assert.equal(vst?.key, KEY);
+  assert.ok(vst?.sources.has("nihilist"));
+  assert.ok(acc.find((a) => a.id === "owner-paper")?.sources.has("cab")); // CAB stays on PAPER
   const stored = (await pool.query("SELECT api_key_encrypted FROM ex_owner_account")).rows[0].api_key_encrypted as string;
   assert.ok(!stored.includes(KEY)); // encrypted at rest
-
-  r = await saveOwnerAccount({ mode: "vst" }, okCheck); // the saved key is used for VST too
-  assert.ok(r.ok);
-  assert.equal((await loadAccounts())[0]?.id, "owner-vst");
 });
 
-test("owner account: a refused key is not saved; the mode does not change while trades are open", async () => {
+test("owner account: a refused key is not saved and the account does not change", async () => {
   const bad: KeyCheck = async () => ({ ok: false, message: "BingX не принял ключ" });
-  const r = await saveOwnerAccount({ mode: "vst", apiKey: KEY, apiSecret: SECRET }, bad);
+  const r = await saveOwnerAccount({ source: "cab", mode: "vst", apiKey: KEY, apiSecret: SECRET }, bad);
   assert.ok(!r.ok && r.status === 422);
   assert.deepEqual(await loadAccounts(), []);
-
-  process.env.BINGX_API_KEY = KEY; process.env.BINGX_API_SECRET = SECRET;
-  assert.equal((await loadAccounts())[0]?.id, "owner-vst"); // Secrets key, as before
-  await pool.query(
-    `INSERT INTO ex_trades (account_id, source, source_signal_id, symbol, side, env, status, signal_at, received_at)
-     VALUES ('owner-vst', 'cab', 'cab-signal-990001', 'BIRBUSDT', 'long', 'vst', 'open', now(), now())`);
-  const sw = await saveOwnerAccount({ mode: "paper" }, okCheck);
-  assert.ok(!sw.ok && sw.status === 409);
+  const row = (await pool.query("SELECT api_key_encrypted, error FROM ex_owner_account")).rows[0];
+  assert.equal(row?.api_key_encrypted ?? null, null);
+  assert.equal(row?.error, "BingX не принял ключ");
 });
 
 test("signals list: every received signal with what each account did (or nothing when there was no account)", async () => {

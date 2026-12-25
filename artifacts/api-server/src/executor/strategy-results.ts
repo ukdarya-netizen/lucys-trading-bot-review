@@ -22,7 +22,6 @@ import { sourceActionKind } from "./source-state";
 
 export const SIM_FEE_PCT = 0.1;
 const BAR_MS = 5 * 60_000;
-const PASS_MS = 15 * 60_000;
 /** CAB's four traded patterns (as the CAB report); BTC is led by CAB under every strategy and is left out. */
 export const CAB_PATTERNS = ["stealth_breakout", "neon_support_bounce", "impulse_buy", "liquidation_cascade"];
 export const CAB_WAYS: Array<{ id: string; take: number | null }> = [
