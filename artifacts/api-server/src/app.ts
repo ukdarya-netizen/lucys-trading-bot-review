@@ -45,7 +45,7 @@ app.use(
 );
 app.use(cors({ credentials: true, origin: true }));
 // Signals and commands from the sources go straight to the executor, before the JSON parser
-// consumes the raw body (the intake checks each source's signature on it).
+// consumes the raw body (the intake reads it itself and identifies the source by its x-trading-token).
 app.use((req, res, next) => {
   if (req.method === "POST" && INTAKE_PATHS.has(req.path)) {
     if (executorEnabled()) executorRequestHandler(req, res);
