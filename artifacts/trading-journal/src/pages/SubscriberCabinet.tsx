@@ -12,10 +12,8 @@ import { StrategyPicker, type Allocation, type StrategyChoices } from "@/compone
 import { BtcMmSettings, type BtcMm, type BtcMmFamily } from "@/components/BtcMm";
 import { StrategySection } from "@/components/StrategyCard";
 import { NihilistSideSettings, type NihilistSettings, type NihilistStrategyChoice } from "@/components/NihilistSideSettings";
-import { formatPercent, formatUsdt, inPeriod, summarize, toneClass, closeReasonGroup } from "@/lib/performance";
 import {
-  api, ApiFailure, positionSettingsText, runtimeText,
-  type PerformanceTrade, type PositionChoices, type PositionSettings, type Subscription, type TradingReadiness,
+  api, ApiFailure, runtimeText, type PositionChoices, type PositionSettings, type Subscription, type TradingReadiness
 } from "@/lib/subscriber-api";
 
 type SubscriptionResponse = {
@@ -509,7 +507,7 @@ export default function SubscriberCabinet() {
 }
 
 const untilText = (s: string | null) =>
-  s ? new Date(s).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Samara" }) : null;
+  s ? new Date(s).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Dubai" }) : null;
 
 /** Subscription term (owner 2026-11-03, as CAB): a month per approval. */
 function SubscriptionBanner({ sub }: { sub: Subscription }) {

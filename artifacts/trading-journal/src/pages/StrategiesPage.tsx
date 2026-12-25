@@ -64,8 +64,8 @@ type Dataset = { name: "live"; from: string | null; to: string | null; trades: n
 type NhResponse = { running: boolean; report: Report | null; sourceError?: string; staleAt?: string; staleError?: string };
 const sg = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v))}`;
 const tone = (v: number) => (v > 0 ? "text-success" : v < 0 ? "text-destructive" : "");
-const d8 = (s: string | null) => (s ? new Date(s).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
-const dShort = (s: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit" }) : "—");
+const d8 = (s: string | null) => (s ? new Date(s).toLocaleString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
+const dShort = (s: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit" }) : "—");
 
 function ResultLine({ name, r, showAverage = false }: { name: string; r: Stats | undefined; showAverage?: boolean }) {
   if (!r || !r.n) return <span className="block text-muted-foreground">{name}: сделок нет</span>;

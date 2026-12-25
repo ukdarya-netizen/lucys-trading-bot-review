@@ -7,8 +7,8 @@ import { pool } from "@workspace/db";
 import { parseCabExit } from "./intake";
 import { patternLabel } from "./pattern-sizes";
 
-export type ExitRuleLine = { title: string; lines: string[]; at: string };
-export type ExitRules = { cab: ExitRuleLine[]; cabFollow: string; cabReal: string[]; sourceHow: string; nihilist: ExitRuleLine | null; btc: ExitRuleLine | null };
+type ExitRuleLine = { title: string; lines: string[]; at: string };
+type ExitRules = { cab: ExitRuleLine[]; cabFollow: string; cabReal: string[]; sourceHow: string; nihilist: ExitRuleLine | null; btc: ExitRuleLine | null };
 
 const pct = (v: number) => `${Number(v.toFixed(2))}%`;
 const num = (v: unknown) => (v === null || v === undefined || v === "" ? NaN : Number(v));

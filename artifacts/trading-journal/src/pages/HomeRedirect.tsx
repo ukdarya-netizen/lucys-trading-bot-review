@@ -1,4 +1,4 @@
-import { Show, useClerk } from "@clerk/react";
+import { Show } from "@clerk/react";
 import { Redirect } from "wouter";
 import Landing from "@/pages/Landing";
 

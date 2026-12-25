@@ -13,7 +13,7 @@ import type { Side } from "./plan";
 export type StopKind = "initial" | "breakeven" | "trailing" | "source";
 
 /** Within ±this % of the entry a result or a stop counts as break-even (fees, ticks). */
-export const FLAT_PCT = 0.3;
+const FLAT_PCT = 0.3;
 
 const dirOf = (s: Side) => (s === "long" ? 1 : -1);
 const movePct = (side: Side, entry: number, price: number) => ((price - entry) / entry) * 100 * dirOf(side);

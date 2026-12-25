@@ -3,14 +3,14 @@ import { nihilistStrategies, nihilistStrategy } from "./plan";
 import { getSourceSettings } from "./store";
 import { logger } from "../lib/logger";
 
-export type NihilistSettings = {
+type NihilistSettings = {
   sides: "both" | "long" | "short";
   longStrategy: string;
   shortStrategy: string;
 };
 
 /** Reserved rows: JSON in the existing text column `strategy`; no schema changes. */
-export function nihilistSettingsKey(accountKey: string): string {
+function nihilistSettingsKey(accountKey: string): string {
   if (accountKey !== "owner" && !/^sub-[1-9]\d*$/.test(accountKey)) throw new Error("invalid_account_key");
   return `nihilist_sides:${accountKey}`;
 }

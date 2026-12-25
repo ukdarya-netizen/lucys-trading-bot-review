@@ -11,13 +11,13 @@ import { HOSTS, type Fetch } from "./bingx";
 import { createSimExchange, simText, type SimSnapshot } from "./sim-exchange";
 
 /** Starting balance of a new PAPER account. */
-export const PAPER_START_EQUITY = 10_000;
+const PAPER_START_EQUITY = 10_000;
 const PRICE_TTL_MS = 3_000;
 const CONTRACTS_TTL_MS = 10 * 60_000;
 
 type Store = { load: () => Promise<SimSnapshot | null>; save: (s: SimSnapshot) => Promise<void> };
 
-export const dbPaperStore: Store = {
+const dbPaperStore: Store = {
   async load() {
     const r = await pool.query<{ state: SimSnapshot }>("SELECT state FROM ex_paper_state WHERE id = 1");
     return r.rows[0]?.state ?? null;

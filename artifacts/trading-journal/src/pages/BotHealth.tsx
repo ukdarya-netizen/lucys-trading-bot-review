@@ -40,7 +40,7 @@ type SecurityHealth = {
   lastEvents: Array<{ at: string; label: string; ip: string; path: string; email?: string }>;
 };
 
-const when = (v: string | number | null) => (v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
+const when = (v: string | number | null) => (v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
 const ago = (v: string | number | null) => {
   if (!v) return "—";
   const s = Math.max(0, Math.round((Date.now() - new Date(v).getTime()) / 1000));

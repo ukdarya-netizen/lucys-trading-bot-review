@@ -19,9 +19,6 @@ export type Subscription = {
   keyIsOwnerMain: boolean;
   tradingEnabled: boolean;
   tradingStartedAt: string | null;
-  runtimeStatus: string | null;
-  runtimeReason: string | null;
-  runtimeAt: string | null;
   telegramChatId: string | null;
   telegramUsername: string | null;
   /** The owner's own cabinet: unlimited access, no date (owner 2026-11-09). */
@@ -61,13 +58,6 @@ export function positionSettingsText(s: PositionSettings, account: "vst" | "real
   return `${size} · ${s.marginMode === "CROSSED" ? "кросс" : "изолированная"} · ${s.leverage}x`;
 }
 
-export type StrategyOption = { id: string; label: string; available: boolean };
-
-export type PerformanceTrade = {
-  sourceSignalId: string; symbol: string; patternId: string | null; closedAt: string;
-  pnlUsdt: number | null; roePercent: number | null; closeReason: string | null;
-};
-
 export class ApiFailure extends Error {
   constructor(message: string, readonly code: string, readonly status: number) { super(message); }
 }
@@ -86,24 +76,9 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return data as T;
 }
 
-
-/** Plain-language state of a subscriber worker. */
+/** Plain-language state of the subscriber's trading (the executor trades every approved, switched-on account). */
 export function runtimeText(sub: Subscription): { text: string; tone: "ok" | "wait" | "bad" | "off" } {
-  if (!sub.tradingEnabled) {
-    return sub.runtimeStatus && !["stopped", null].includes(sub.runtimeStatus)
-      ? { text: "Остановлено: новые сделки не открываются, открытые позиции бот доводит до закрытия", tone: "wait" }
-      : { text: "Торговля выключена", tone: "off" };
-  }
-  switch (sub.runtimeStatus) {
-    case null:
-    case "stopped":
-      return { text: "Запускается… (до 15 секунд)", tone: "wait" };
-    case "error":
-      return { text: `Ошибка: ${sub.runtimeReason ?? "неизвестно"}`, tone: "bad" };
-    case "blocked":
-    case "waiting":
-      return { text: `Работает, ждёт: ${sub.runtimeReason ?? "условий биржи"}`, tone: "wait" };
-    default:
-      return { text: "Работает: ждёт сигналы AltBullet и ведёт сделки", tone: "ok" };
-  }
+  return sub.tradingEnabled
+    ? { text: "Работает: ждёт сигналы выбранных ботов и ведёт сделки", tone: "ok" }
+    : { text: "Торговля выключена: новые сделки не открываются", tone: "off" };
 }

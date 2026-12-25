@@ -14,7 +14,7 @@ import { type SyncSource, executorEnabled } from "./index";
 
 export const SOURCE_NAME: Record<string, string> = { cab: "CAB", nihilist: "Нигилист", btc: "Bitcoin MM" };
 /** Owner 2026-11-09: closes caused by a source's cancellation (see texts.ts isCancelReason) — not a win or a loss. */
-export const CANCEL_SQL = `coalesce(close_reason LIKE 'cancel:%' OR close_reason LIKE 'cancel\\_sync:%'
+const CANCEL_SQL = `coalesce(close_reason LIKE 'cancel:%' OR close_reason LIKE 'cancel\\_sync:%'
   OR (close_reason LIKE 'source:%' AND substr(close_reason, 8) NOT IN ('stop_loss','expired','breakeven_stop','breakeven_close','trailing_stop','profit','core_exit','close','')
     AND close_reason NOT LIKE 'source:stop\\_loss:%'), false)`;
 export const STATUS_TEXT: Record<string, string> = {
@@ -22,7 +22,7 @@ export const STATUS_TEXT: Record<string, string> = {
   skipped: "не открыта", failed: "не открыта (ошибка)", unknown: "сверяется с биржей",
 };
 
-export const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 export const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
 
 function tradeView(t: any) {
@@ -75,8 +75,8 @@ export async function executorStatus(): Promise<unknown> {
     pool.query("SELECT * FROM ex_trades WHERE status IN ('opening','open','closing','unknown') ORDER BY id DESC"),
     pool.query("SELECT * FROM ex_trades WHERE status = 'closed' ORDER BY closed_at DESC NULLS LAST, id DESC LIMIT 500"),
     pool.query("SELECT * FROM ex_trades WHERE status IN ('skipped','failed') ORDER BY id DESC LIMIT 300"),
-    // Owner 2026-11-16 («за какой период — неясно»): by day (Samara time) too, so the page counts any period.
-    pool.query(`SELECT account_id, source, side, to_char(closed_at AT TIME ZONE 'Europe/Samara', 'YYYY-MM-DD') AS day, count(*)::int AS closed,
+    // Owner 2026-11-16 («за какой период — неясно»): by day (Dubai time) too, so the page counts any period.
+    pool.query(`SELECT account_id, source, side, to_char(closed_at AT TIME ZONE 'Asia/Dubai', 'YYYY-MM-DD') AS day, count(*)::int AS closed,
                        count(*) FILTER (WHERE pnl > 0 AND NOT ${CANCEL_SQL})::int AS wins, count(*) FILTER (WHERE pnl < 0 AND NOT ${CANCEL_SQL})::int AS losses,
                        count(*) FILTER (WHERE ${CANCEL_SQL})::int AS cancelled,
                        coalesce(sum(pnl) FILTER (WHERE ${CANCEL_SQL}), 0)::float8 AS cancelled_pnl,

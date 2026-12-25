@@ -18,7 +18,7 @@ function tokenOk(given: unknown, expected: string | undefined): boolean {
   if (typeof given !== "string" || !expected) return false;
   return timingSafeEqual(createHash("sha256").update(given).digest(), createHash("sha256").update(expected).digest());
 }
-export type Source = "cab" | "nihilist" | "btc";
+type Source = "cab" | "nihilist" | "btc";
 const sourceOfToken = (given: unknown): Source | null =>
   tokenOk(given, process.env.TRADING_INGEST_TOKEN?.trim()) ? "cab"
     : tokenOk(given, process.env.NIHILIST_TRADING_TOKEN?.trim()) ? "nihilist"
@@ -27,7 +27,7 @@ const ID_RE: Record<Source, RegExp> = { cab: /^cab-signal-[1-9]\d*$/, nihilist: 
 
 const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
 
-export type Parsed<T> = { ok: true; value: T } | { ok: false; code: string };
+type Parsed<T> = { ok: true; value: T } | { ok: false; code: string };
 
 type IntakeObservation = {
   at: number;

@@ -21,9 +21,9 @@ export type StrategyChoices = {
   exits: { id: string; label: string }[];
   patterns: { id: string; label: string }[];
 };
-export type StrategyValue = { strategy: string | null; patternExit: string | null; patterns: string[] };
+type StrategyValue = { strategy: string | null; patternExit: string | null; patterns: string[] };
 
-export const STRATEGY_DESCRIPTIONS: Record<string, string> = {
+const STRATEGY_DESCRIPTIONS: Record<string, string> = {
   follow_cab: `Бот делает всё, как ${BOT_BRAND_NAMES.cab}: стоп, перенос стопа в безубыток, трейлинг и закрытие — по правилам ${BOT_BRAND_NAMES.cab} для каждого паттерна. Своих правил у бота нет.`,
   take5: `Вся позиция закрывается, когда цена прошла +5% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,
   take8: `Вся позиция закрывается, когда цена прошла +8% от входа. Стоп и закрытие до этого — как в ${BOT_BRAND_NAMES.cab}.`,

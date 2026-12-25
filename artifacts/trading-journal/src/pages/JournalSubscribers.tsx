@@ -20,12 +20,12 @@ const STATUS: Record<Subscription["status"], { label: string; cls: string }> = {
 
 
 function date(value: string | null) {
-  return value ? new Date(value).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+  return value ? new Date(value).toLocaleString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 }
 
-/** "YYYY-MM-DD" of a moment in Samara time (the date input works in days). */
+/** "YYYY-MM-DD" of a moment in Dubai time (the date input works in days). */
 function dayOf(value: Date) {
-  const p = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Samara", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(value)
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dubai", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(value)
     .reduce<Record<string, string>>((r, x) => { if (x.type !== "literal") r[x.type] = x.value; return r; }, {});
   return `${p.year}-${p.month}-${p.day}`;
 }
@@ -33,7 +33,7 @@ function plusMonths(from: Date, n: number) { const d = new Date(from); d.setMont
 
 /**
  * Owner 2026-11-09 (as CAB): approval for a term — 1 / 3 / 6 months or any date on the calendar
- * (it opens on a click). The access ends at the end of the chosen day, Samara time.
+ * (it opens on a click). The access ends at the end of the chosen day, Dubai time.
  */
 function TermPicker({ row, label, busy, onPick }: { row: Row; label: string; busy: boolean; onPick: (until: string) => void }) {
   const now = new Date();

@@ -58,7 +58,7 @@ export type Order = {
   /** Trigger price of a stop / take: MARK_PRICE, CONTRACT_PRICE (last price) or INDEX_PRICE; null when BingX gives none. */
   workingType: string | null;
 };
-export type Priority = "entry" | "protect" | "normal";
+type Priority = "entry" | "protect" | "normal";
 
 /** BingX "BTC-USDT"; signals use "BTCUSDT". */
 export const exSymbol = (s: string) => (s.includes("-") ? s : s.replace(/USDT$/, "-USDT"));
@@ -69,14 +69,14 @@ export const exSymbol = (s: string) => (s.includes("-") ? s : s.replace(/USDT$/,
  * "1000000MOG" → 1e6 × MOG, "1MBABYDOGE" → 1e6, "MOG" → 1.
  */
 const MULTS = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000];
-export function splitMultiplier(base: string): { mult: number; core: string } {
+function splitMultiplier(base: string): { mult: number; core: string } {
   const m = /^(10+)(?=[A-Z])/.exec(base);
   if (m && MULTS.includes(Number(m[1]))) return { mult: Number(m[1]), core: base.slice(m[1]!.length) };
   if (/^1M(?=[A-Z]{2})/.test(base)) return { mult: 1_000_000, core: base.slice(2) };
   return { mult: 1, core: base };
 }
 /** BingX's contract for a source symbol and the price factor (BingX price = source price × factor), or null. */
-export function mapSymbol(symbol: string, listed: (exSym: string) => boolean): { symbol: string; factor: number } | null {
+function mapSymbol(symbol: string, listed: (exSym: string) => boolean): { symbol: string; factor: number } | null {
   const ex = exSymbol(symbol);
   if (listed(ex)) return { symbol, factor: 1 };
   const base = ex.replace(/-USDT$/, "");
@@ -90,13 +90,12 @@ export function mapSymbol(symbol: string, listed: (exSym: string) => boolean): {
   }
   return null;
 }
-export const plainSymbol = (s: string) => s.replace("-", "");
 
 const num = (v: unknown): number => (v === null || v === undefined || v === "" ? NaN : Number(v));
 const str = (v: unknown): string => (v === null || v === undefined ? "" : String(v));
 
 /** Keeps 16+ digit integers (ids) exact. */
-export function parseLossless(text: string): any {
+function parseLossless(text: string): any {
   return JSON.parse(text.replace(/("(?:orderId|orderID|positionId|positionID|id)"\s*:\s*)(-?\d{16,})/g, '$1"$2"'));
 }
 

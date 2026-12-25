@@ -1,7 +1,7 @@
 import type { Request, RequestHandler } from "express";
 import { logger } from "./logger";
 
-export type SecurityEventKind =
+type SecurityEventKind =
   | "login_failed"
   | "blocked_account"
   | "invalid_token"
@@ -46,7 +46,7 @@ const securitySignalKinds = new Set<SecurityEventKind>([
 ]);
 
 /** The hosting proxy appends the client address to X-Forwarded-For. */
-export function clientIp(req: Request): string {
+function clientIp(req: Request): string {
   const forwarded = req.get("x-forwarded-for");
   const hops = forwarded?.split(",").map((part) => part.trim()).filter(Boolean) ?? [];
   return hops.at(-1) || req.socket?.remoteAddress || "unknown";
@@ -128,7 +128,7 @@ function classify(req: Request, status: number): SecurityEventKind {
   return status === 401 ? "invalid_token" : "forbidden";
 }
 
-export function recordSecurityEvent(
+function recordSecurityEvent(
   kind: SecurityEventKind,
   req: Request,
   email?: string,
@@ -197,7 +197,7 @@ export const securityAuditMiddleware: RequestHandler = (req, res, next) => {
   next();
 };
 
-export type SecurityHealth = {
+type SecurityHealth = {
   level: "ok" | "warn" | "crit";
   reasons: string[];
   sinceStart: string;

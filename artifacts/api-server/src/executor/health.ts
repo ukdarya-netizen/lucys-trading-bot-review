@@ -237,10 +237,7 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     level: bingxLevel,
     summary: "REAL и VST проверяются отдельно; критично, если успешных запросов не было больше 5 минут.",
     details: bingxDetails,
-    missingData: [
-      ...(!accounts.some((account) => !account.paper) ? ["Нет подключённых REAL/VST BingX-аккаунтов для проверки."] : []),
-      "Счётчики запросов и ошибок хранятся в памяти процесса и сбрасываются при перезапуске.",
-    ],
+    ...(!accounts.some((account) => !account.paper) ? { missingData: ["Нет подключённых REAL/VST BingX-аккаунтов для проверки."] } : {}),
   });
 
   const sourceCheckDetails: string[] = [];
@@ -277,12 +274,8 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     id: "signals",
     title: "Приём сигналов",
     level: sourceLevel,
-    summary: "Принятые сигналы берутся из ex_inbox; отклонения — из intake-памяти и failed/skipped сделок.",
+    summary: "Последний принятый сигнал и отказы по каждому боту за 24 часа.",
     details: sourceCheckDetails,
-    missingData: [
-      "Отдельного статуса quarantine в таблицах нет; показаны failed/skipped и отклонения текущего процесса.",
-      "Отклонения до текущего запуска процесса не сохраняются отдельно; 401 без распознанного токена нельзя отнести к конкретному источнику.",
-    ],
   });
 
   const activeCommandTasks = intake.commands.inFlight;
@@ -309,9 +302,8 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     id: "commands",
     title: "Команды источников",
     level: commandLevel,
-    summary: "Проверяются move_stop, close/частичные закрытия, cancel_entry и position_review.",
+    summary: "Перенос стопа, закрытия и частичные закрытия, отмены входа и пересмотры сигналов от ботов.",
     details: commandDetails,
-    missingData: ["Текущие выполняющиеся команды отслеживаются в памяти процесса; постоянного признака завершения команды в таблицах нет."],
   });
 
   const activeOpenRows = activeRows.filter((row) => row.status === "open");
@@ -403,25 +395,14 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     `Позиции бота без пары в свежем снимке BingX: ${missingPositionRows.length}; старше 10 минут: ${oldMissing.length}`,
     `Сделки в closing/unknown без подтверждения больше 10 минут: ${unresolvedRows.length}`,
     `Зависшие открытия/закрытия: ${stuckRows.length}; открытия без уведомления: ${unannouncedRows.length}; ошибок исполнения за 24 ч: ${executionErrorCount}`,
-    "Несопоставленные позиции BingX не учитываются: их нельзя отличить от открытых вручную.",
   ];
-  if (missingPositionRows.length || unknownPositionRows.length) {
-    missingData.add("Точный статус расхождений доступен только по свежему снимку позиций из последней сверки; память сбрасывается при перезапуске.");
-  }
   checks.push({
     id: "reconciliation",
     title: "Сверка позиций",
     level: reconcileLevel,
-    summary: "Сравниваются только записи ex_trades, созданные ботом; ручные позиции не включаются.",
+    summary: "Сделки бота сверяются с позициями на BingX; позиции, открытые вручную, не учитываются.",
     details: reconcileDetails,
-    missingData: [
-      "Время первого наблюдения расхождения хранится в памяти и сбрасывается при перезапуске.",
-      ...(unknownPositionRows.length || activeRows.length === 0
-        ? [activeRows.length === 0
-          ? "Нет открытых сделок бота для сравнения; ручные позиции намеренно не учитываются."
-          : "Свежий снимок биржи недоступен в памяти процесса."]
-        : []),
-    ],
+    ...(unknownPositionRows.length ? { missingData: ["Для части сделок нет свежего снимка позиций BingX."] } : {}),
   });
 
   const stopLevel: CheckLevel = stopMissingRows.length ? "crit"
@@ -475,8 +456,7 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     title: "База данных",
     level: dbLevel,
     summary: `Ping: ${dbPing.ok ? `${dbPing.ms.toFixed(0)} мс` : "ошибка"}; ошибки чтения Bot Health за 24 ч: ${dbReadFailureCount}.`,
-    details: ["Общий счётчик ошибок всех SQL-запросов приложения не подключён."],
-    missingData: ["Глобальные ошибки запросов приложения не агрегируются; считаются только ошибки read-only запросов этой страницы."],
+    details: [],
   });
 
   const tg = telegramRows[0];
@@ -550,7 +530,7 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     id: "background",
     title: "Фоновые задачи",
     level: backgroundLevel,
-    summary: "Просрочка становится критической после интервала плюс половина интервала.",
+    summary: "Красный — если задача не запускалась дольше полутора своих интервалов.",
     details: backgroundTasks.map((task) => `${task.name}: ${task.detail}${task.level === "crit" ? " · CRITICAL" : ""}`),
   });
 

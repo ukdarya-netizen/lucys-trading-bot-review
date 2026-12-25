@@ -15,7 +15,7 @@ import { pool } from "@workspace/db";
 
 type Btn = { text: string; callback_data: string };
 type Keyboard = Btn[][];
-export type SubRow = Record<string, any> & { id: number; status: string };
+type SubRow = Record<string, any> & { id: number; status: string };
 
 const API = "https://api.telegram.org";
 const token = () => process.env.TELEGRAM_BOT_TOKEN?.trim() || "";
@@ -23,28 +23,28 @@ const ownerChat = () => process.env.TELEGRAM_CHAT_ID?.trim() || "";
 /** The owner's own row (her cabinet): her access never ends (owner 2026-11-09). */
 export const isOwnerRow = (r: Record<string, any> | null | undefined) =>
   Boolean(r?.clerk_user_id) && r!.clerk_user_id === process.env.JOURNAL_OWNER_USER_ID;
-const TZ = "Europe/Samara";
-const samaraParts = (date: Date) => Object.fromEntries(
+const TZ = "Asia/Dubai";
+const dubaiParts = (date: Date) => Object.fromEntries(
   new Intl.DateTimeFormat("en-CA", {
     timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }).formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]),
 ) as Record<"year" | "month" | "day" | "hour" | "minute" | "second", number>;
 
-/** Add calendar months in Samara time, preserving the day when possible and clamping at month end. */
-function addMonthsInSamara(from: Date, months: number): Date {
-  const parts = samaraParts(from);
+/** Add calendar months in Dubai time, preserving the day when possible and clamping at month end. */
+function addMonthsInDubai(from: Date, months: number): Date {
+  const parts = dubaiParts(from);
   const monthIndex = parts.month - 1 + months;
   const year = parts.year + Math.floor(monthIndex / 12);
   const month = ((monthIndex % 12) + 12) % 12;
   const day = Math.min(parts.day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
   const wallTime = Date.UTC(year, month, day, parts.hour, parts.minute, parts.second, from.getUTCMilliseconds());
-  const projected = samaraParts(new Date(wallTime));
+  const projected = dubaiParts(new Date(wallTime));
   const offset = Date.UTC(projected.year, projected.month - 1, projected.day, projected.hour, projected.minute, projected.second) - wallTime;
   return new Date(wallTime - offset);
 }
 
-export const dateText = (d: Date | string | null | undefined) =>
+const dateText = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: TZ }) : "без даты окончания";
 const who = (r: SubRow) => String(r.name || r.email || `#${r.id}`).slice(0, 60);
 
@@ -122,7 +122,7 @@ export const TEXT = {
 };
 
 // Owner 2026-11-09: approval for a chosen term (1 / 3 months here; any date on the site's calendar).
-export const OWNER_REQUEST_KEYBOARD = (id: number): Keyboard => [
+const OWNER_REQUEST_KEYBOARD = (id: number): Keyboard => [
   [{ text: "✅ 1 месяц", callback_data: `sub_approve:${id}:1` }, { text: "✅ 3 месяца", callback_data: `sub_approve:${id}:3` }],
   [{ text: "❌ Отклонить", callback_data: `sub_reject:${id}` }],
 ];
@@ -149,8 +149,8 @@ export async function send(chatId: string | number | null | undefined, text: str
   const r = await tg("sendMessage", { chat_id: chatId, text, disable_web_page_preview: true, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) });
   return Boolean(r?.ok);
 }
-export const toOwner = (text: string, keyboard?: Keyboard) => send(ownerChat(), text, keyboard);
-export const toSubscriber = (r: SubRow, text: string, keyboard?: Keyboard) => send(r.telegram_chat_id, text, keyboard);
+const toOwner = (text: string, keyboard?: Keyboard) => send(ownerChat(), text, keyboard);
+const toSubscriber = (r: SubRow, text: string, keyboard?: Keyboard) => send(r.telegram_chat_id, text, keyboard);
 
 let botName: string | null = null;
 export async function botUsername(): Promise<string | null> {
@@ -179,7 +179,7 @@ export async function decide(id: number, decision: Decision, by: string, term: T
     : now;
   // Owner 2026-11-09: a chosen date is the end itself; explicit renewals add N months to what is left.
   const months = term.months && Number.isInteger(term.months) && term.months > 0 && term.months <= 24 ? term.months : 1;
-  const plusMonth = addMonthsInSamara(base, months);
+  const plusMonth = addMonthsInDubai(base, months);
   const chosen = term.until && term.until.getTime() > now.getTime() ? term.until : null;
   let row: SubRow;
   if (decision === "approve" || decision === "unblock") {

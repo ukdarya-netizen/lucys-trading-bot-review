@@ -8,9 +8,9 @@ import { pool } from "@workspace/db";
 import { ensureExecutorTables } from "./store";
 import { POSITION_LIMITS } from "./size-limits";
 
-export const SIZE_PATTERNS = ["stealth_breakout", "neon_support_bounce", "impulse_buy", "liquidation_cascade"] as const;
-export type Allocation = { mode: "percent" | "amount"; value: number };
-export type PatternSizes = Partial<Record<string, Allocation>>;
+const SIZE_PATTERNS = ["stealth_breakout", "neon_support_bounce", "impulse_buy", "liquidation_cascade"] as const;
+type Allocation = { mode: "percent" | "amount"; value: number };
+type PatternSizes = Partial<Record<string, Allocation>>;
 
 const PREFIX = "cab_pattern_size:";
 const key = (scope: string, pattern: string) => `${PREFIX}${scope}:${pattern}`;

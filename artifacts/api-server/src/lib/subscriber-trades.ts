@@ -5,6 +5,9 @@
  */
 import { pool } from "@workspace/db";
 import { closeReasonText } from "../executor/texts";
+import { withPublicBotNames } from "./subscribers";
+
+const publicText = (t: string | null) => (t === null ? null : withPublicBotNames(t));
 
 const PRICE_TTL_MS = 15_000;
 const prices = new Map<string, { at: number; price: number | null }>();
@@ -38,7 +41,7 @@ const STOP_LABEL: Record<string, string> = {
   source: "стоп по сигналу",
 };
 
-export type SubscriberTrade = {
+type SubscriberTrade = {
   id: number;
   account: "vst" | "real";
   source: string;
@@ -116,7 +119,7 @@ export async function subscriberTrades(subscriberId: number, opts: { scope: "ope
       pnl: num(r.pnl),
       pnlPct: num(r.pnl_pct),
       closeReason: r.close_reason ?? null,
-      closeText: r.close_reason ? closeReasonText(r.close_reason, String(r.source)) : null,
+      closeText: publicText(r.close_reason ? closeReasonText(r.close_reason, String(r.source)) : null),
       currentPrice: cur,
       livePnl: cur !== null && entry !== null && qty !== null ? dir * (cur - entry) * qty : null,
       livePricePct: cur !== null && entry ? dir * ((cur - entry) / entry) * 100 : null,

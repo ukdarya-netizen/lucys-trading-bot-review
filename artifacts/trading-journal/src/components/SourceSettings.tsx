@@ -4,10 +4,10 @@ export type SourceSettingsValue = {
   source: string; enabled: boolean; allocationMode: "percent" | "amount"; allocationValue: number; strategy: string; subscribers: boolean;
 };
 export type InboxInfo = { lastAt: string | null; last24h: number };
-const when = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const when = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 /** Signals of a bot "arrive" when one came in the last 24 hours. */
-export const arriving = (i: InboxInfo | undefined) => Boolean(i && i.lastAt && i.last24h > 0);
+const arriving = (i: InboxInfo | undefined) => Boolean(i && i.lastAt && i.last24h > 0);
 export function InboxLine({ name, info }: { name: string; info: InboxInfo | undefined }) {
   const ok = arriving(info);
   return (

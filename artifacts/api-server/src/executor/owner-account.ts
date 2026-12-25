@@ -13,14 +13,14 @@ import { BOTS, isBot, ownerBotModes, ownerKeyFor, saveOwnerBotMode, type Bot, ty
 import { getOwnerBotControl, productionTrading, saveOwnerBotControl } from "./trading-controls";
 
 /** Owner 2026-11-06: each bot has its own account and its own on/off. */
-export type OwnerBotInfo = {
+type OwnerBotInfo = {
   mode: OwnerMode; enabled: boolean;
   /** Why new trades of this bot cannot run on its account now (null — they can). */
   blockedReason: string | null;
   /** Open trades of this bot on each owner account ({ vst: 2 }): after a switch they are led to the end where they are. */
   openByMode: Partial<Record<OwnerMode, number>>;
 };
-export type OwnerAccountInfo = {
+type OwnerAccountInfo = {
   /** The old single mode (kept for pages that still read it): CAB's account. */
   mode: OwnerMode; keyLast4: string | null; verifiedAt: string | null; error: string | null;
   /** A VST key is set in Secrets (used for VST when none is saved here). */
@@ -47,7 +47,7 @@ export async function ownerAccountInfo(): Promise<OwnerAccountInfo> {
     const openByMode: Partial<Record<OwnerMode, number>> = {};
     for (const o of open.rows.filter((x) => x.source === bot)) openByMode[o.account_id.slice("owner-".length) as OwnerMode] = o.n;
     const blockedReason = !productionTrading() ? "В dev торговля заблокирована — управление на опубликованном сайте."
-      : process.env.EXECUTOR_V2 !== "1" ? "Торговый бот выключен: в Secrets нет EXECUTOR_V2=1."
+      : process.env.EXECUTOR_V2 !== "1" ? "Торговый бот выключен: в настройках сервера нет EXECUTOR_V2=1."
       : mode !== "paper" && !ownerKeyFor(mode, row) ? `Для ${MODE_NAME[mode]} нужен ключ BingX — вставьте его выше.`
       : null;
     bots[bot] = { mode, enabled: control.enabled, blockedReason, openByMode };
@@ -66,7 +66,7 @@ export async function ownerAccountInfo(): Promise<OwnerAccountInfo> {
 export type KeyCheck = (env: Env, key: string, secret: string) => Promise<{ ok: true; equity: number } | { ok: false; message: string }>;
 
 /** Live check: no money-moving rights, and the balance of that account reads with this key. */
-export const checkKey: KeyCheck = async (env, key, secret) => {
+const checkKey: KeyCheck = async (env, key, secret) => {
   try {
     const perms = (await readBingXKeyPermissions({ key, secret })).permissions as number[];
     const bad = forbiddenPermissions(perms) as number[];
@@ -82,7 +82,7 @@ export const checkKey: KeyCheck = async (env, key, secret) => {
   }
 };
 
-export type SaveResult = { ok: true; info: OwnerAccountInfo; equity: number | null } | { ok: false; status: number; message: string };
+type SaveResult = { ok: true; info: OwnerAccountInfo; equity: number | null } | { ok: false; status: number; message: string };
 
 /**
  * Owner 2026-11-06: one BingX key for the owner (it serves VST and REAL), and an account per bot.
@@ -159,7 +159,7 @@ export async function setOwnerBotTrading(source: unknown, enabled: unknown): Pro
   return { ok: true, info: await ownerAccountInfo(), equity: null };
 }
 
-export type SignalRow = {
+type SignalRow = {
   sourceSignalId: string; source: "cab" | "nihilist" | "btc"; symbol: string; side: "long" | "short"; pattern: string | null;
   signalAt: string | null; receivedAt: string; entry: number | null; stop: number | null;
   trades: Array<{ id: number; accountId: string; status: string; reason: string | null; reasonText: string | null; pnl: number | null }>;

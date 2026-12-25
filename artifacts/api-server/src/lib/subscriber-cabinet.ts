@@ -12,7 +12,7 @@ import { LEVERAGE } from "../executor/accounts";
 import { limitRefusal, positionOverLimit } from "../executor/size-limits";
 import { createBingX } from "../executor/bingx";
 import { decryptSecret, subscriberKeysConfigured } from "./subscriber-keys";
-import { SUBSCRIBER_STRATEGIES, subscriberAccount, subscriberTelegramLabel, subscriberTradingStrategy } from "./subscribers";
+import { PUBLIC_BOT_NAME, SUBSCRIBER_STRATEGIES, subscriberAccount, subscriberTelegramLabel, subscriberTradingStrategy } from "./subscribers";
 import { postTelegramMessage, redactTelegramError, validateTelegramCredentials } from "./telegram-client";
 import { EXIT_CHOICES, TRADE_PATTERNS, TRADE_PATTERN_LABELS, describeTradingStrategy, resolveTradingStrategy } from "./trading-strategy";
 
@@ -78,9 +78,6 @@ export function publicView(row: Row) {
     keyIsOwnerMain: Boolean(row.key_is_owner_main),
     tradingEnabled: Boolean(row.trading_enabled),
     tradingStartedAt: row.trading_started_at ?? null,
-    runtimeStatus: row.runtime_status ?? null,
-    runtimeReason: row.runtime_reason ?? null,
-    runtimeAt: row.runtime_at ?? null,
     telegramChatId: (row.telegram_chat_id as string | null | undefined) ?? null,
     telegramUsername: (row.telegram_username as string | null | undefined) ?? null,
     // Owner 2026-11-09: the owner's own access is unlimited — no date anywhere.
@@ -108,7 +105,7 @@ export async function subscriberTradingReadiness(row: Row) {
   const add = (id: string, label: string, ready: boolean, detail: string, blocking = true) =>
     checks.push({ id, label, ready, blocking, detail });
   const selectedSources = String(row.trade_sources ?? "").split(",").filter(Boolean);
-  const sourceNames: Record<string, string> = { cab: "Crypto Alts Bullet", nihilist: "Нигилист", btc: "Bitcoin Margin Master" };
+  const sourceNames = PUBLIC_BOT_NAME;
   const [subscriberControl, sourceSettings] = await Promise.all([
     getTradingControl("subscribers").catch(() => null),
     Promise.all(selectedSources.map(async (source) => {
@@ -193,11 +190,6 @@ export async function subscriberTradingReadiness(row: Row) {
   add("telegram", "Уведомления Telegram", Boolean(row.telegram_chat_id),
     row.telegram_chat_id ? "Чат привязан; туда придут уведомления о запуске и сделках."
       : "Не блокирует торговлю. Привяжите Telegram в кабинете, чтобы получать сообщения.", false);
-  const runtimeReason = typeof row.runtimeReason === "string" ? row.runtimeReason.trim() : "";
-  if (row.trading_enabled && ["blocked", "error"].includes(String(row.runtime_status))) {
-    add("runtime", "Состояние исполнителя", false,
-      runtimeReason || "Исполнитель сообщил блокировку без пояснения; владельцу нужны логи сервера.");
-  }
   return {
     canStart: checks.every((check) => !check.blocking || check.ready),
     checks,

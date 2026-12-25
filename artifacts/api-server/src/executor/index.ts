@@ -25,7 +25,7 @@ export function executorRequestHandler(req: IncomingMessage, res: ServerResponse
   void S.handler(req, res);
 }
 
-export type SourceState = { sourceSignalId: string; action: string; stop: number | null; status?: string | null; cancelReason?: string | null };
+type SourceState = { sourceSignalId: string; action: string; stop: number | null; status?: string | null; cancelReason?: string | null };
 export type SyncSource = "cab" | "nihilist" | "btc";
 export const SYNC_SOURCES: SyncSource[] = ["cab", "nihilist", "btc"];
 

@@ -41,8 +41,8 @@ const PERIODS: Array<[Period, string]> = [["today", "сегодня"], ["7", "7 
 const ACC_KEY = "overview-account", PER_KEY = "overview-period";
 const remember = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const recall = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
-/** Samara calendar day of a time, YYYY-MM-DD. */
-const samaraDay = (t: number) => new Date(t + 4 * 3_600_000).toISOString().slice(0, 10);
+/** Dubai calendar day of a time, YYYY-MM-DD. */
+const dubaiDay = (t: number) => new Date(t + 4 * 3_600_000).toISOString().slice(0, 10);
 const d8 = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 
 /**
@@ -67,8 +67,8 @@ export default function TradeOverview() {
     return [...ids].sort((a, b) => order[accountKind(a)] - order[accountKind(b)]);
   }, [d]);
   const account = acc && accounts.includes(acc) ? acc : accounts[0] ?? "owner-vst";
-  const today = samaraDay(Date.now());
-  const fromDay = period === "all" ? null : period === "today" ? today : samaraDay(Date.now() - (Number(period) - 1) * 86_400_000);
+  const today = dubaiDay(Date.now());
+  const fromDay = period === "all" ? null : period === "today" ? today : dubaiDay(Date.now() - (Number(period) - 1) * 86_400_000);
   const totals = useMemo(() => (d ? bySource(d.totals, filter).filter((t) => t.accountId === account && t.day && (!fromDay || t.day >= fromDay)) : []), [d, filter, account, fromDay]);
   const curve = useMemo(() => {
     const byDay = new Map<string, number>();
@@ -81,13 +81,6 @@ export default function TradeOverview() {
   const kind = accountKind(account);
   const open = bySource(d.open, filter).filter((t) => t.accountId === account);
   const floating = open.reduce((s, t) => s + (t.unrealized ?? 0), 0);
-  const pnl = totals.reduce((s, t) => s + t.pnl, 0);
-  const n = totals.reduce((s, t) => s + t.closed, 0);
-  const wins = totals.reduce((s, t) => s + t.wins, 0);
-  // Owner 2026-11-09: closes by a source's cancellation are not wins or losses; their money stays in the result.
-  const cancelled = totals.reduce((s, t) => s + (t.cancelled ?? 0), 0);
-  const cancelledPnl = totals.reduce((s, t) => s + (t.cancelledPnl ?? 0), 0);
-  const counted = n - cancelled;
   const liq = totals.reduce((s, t) => s + t.liquidations, 0);
   const days = totals.map((t) => t.day!).sort();
   const firstDay = fromDay ?? days[0] ?? null;

@@ -16,7 +16,7 @@ const CHAT = () => process.env.TELEGRAM_CHAT_ID?.trim();
 export type Sender = (text: string) => Promise<void>;
 
 /** Telegram: about one message a second to one chat (20 a minute to a group). */
-export const TELEGRAM_GAP_MS = 1_100;
+const TELEGRAM_GAP_MS = 1_100;
 /** A refusal that is not a rate limit or a network error is retried this many times. */
 const MAX_REFUSALS = 5;
 const MAX_LEN = 4096;

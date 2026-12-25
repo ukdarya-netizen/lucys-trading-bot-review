@@ -11,12 +11,12 @@ export const closeSide = (s: Side) => (s === "long" ? "SELL" : "BUY");
 const dir = (s: Side) => (s === "long" ? 1 : -1);
 
 /** Max slippage of the entry (limit IOC at ask +0.5% / bid −0.5%). */
-export const ENTRY_SLIPPAGE = 0.005;
+const ENTRY_SLIPPAGE = 0.005;
 /** Liquidation must stay at least this far beyond the stop (share of entry). */
 export const LIQ_BUFFER = 0.005;
 export const SIGNAL_TTL_MS = 10 * 60_000;
 
-export type Sizing = { marginUsd: number; leverage: number };
+type Sizing = { marginUsd: number; leverage: number };
 
 export function entryQuantity(sz: Sizing, price: number, c: Contract): { qty: string; notional: number } | { error: string } {
   if (!(price > 0)) return { error: "no_price" };
@@ -146,7 +146,7 @@ export function takeFor(strategy: Strategy, symbol: string): number | null {
  * +act% the stop follows the peak at peak − gap p.p.); holding time as
  * Nihilist (from the signal's exitRules.maxHoldHours).
  */
-export type Mgmt = {
+type Mgmt = {
   id: string; label: string; be: number | null; take: number | null;
   /** price (owner 2026-12-12, CAB Stealth): the partial is taken at this price; `at` is then derived from the entry. */
   partial: { at: number; share: number; price?: number | null } | null; trail: { act: number; gap: number } | null;
@@ -159,10 +159,10 @@ export type CabExit = {
   /** Stealth: 50% (coreFraction) closed at this price, the rest to B.U. and its own trailing (runnerAct / runnerGap). */
   coreTakePrice: number | null; coreFraction: number | null; runnerAct: number | null; runnerGap: number | null;
 };
-export type CabRealExitPolicy = { mgmt: Mgmt; maxHoldH: number };
+type CabRealExitPolicy = { mgmt: Mgmt; maxHoldH: number };
 const mg = (id: string, label: string, p: Partial<Omit<Mgmt, "id" | "label">>): Mgmt =>
   ({ id, label, be: p.be ?? null, take: p.take ?? null, partial: p.partial ?? null, trail: p.trail ?? null });
-export const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
+const CAB_REAL_MGMT_ID = "cab_real_partial_v1";
 /**
  * REAL CAB policy (owner 2026-12-17): every pattern takes 50% at +10%; the rest is managed by CAB's own numbers from the
  * signal (break-even, trailing, holding time). Stealth keeps no break-even before the partial: the rest goes to
@@ -270,7 +270,7 @@ export const nihilistStrategy = (id: string | null | undefined): Mgmt =>
   nihilistStrategies().find((m) => m.id === id) ?? nihilistStrategies()[0]!;
 
 /** A trailing stop is moved only when it gains at least this much (p.p. of entry): no order churn. */
-export const TRAIL_STEP_PCT = 0.5;
+const TRAIL_STEP_PCT = 0.5;
 
 /** What the bot's own management wants now, from the peak and the current stop (pure). */
 export function manageStep(p: {

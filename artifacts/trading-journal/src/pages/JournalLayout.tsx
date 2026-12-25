@@ -1,6 +1,6 @@
 import { Switch, Route, Link, Redirect, useLocation } from "wouter";
 import { useAuth, useClerk, useUser } from "@clerk/react";
-import { HeartPulse, LogOut, LayoutDashboard, List, History, ShieldAlert, Terminal, Wallet, Target, Database, Activity, FlaskConical, Users, UserRound, SlidersHorizontal, Archive, Crosshair, ChevronDown, ChevronRight } from "lucide-react";
+import { HeartPulse, LogOut, LayoutDashboard, History, ShieldAlert, Terminal, Activity, Users, UserRound, SlidersHorizontal, Crosshair } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/subscriber-api";
 import { BrandLockup, BrandMark } from "@/components/brand";
@@ -195,21 +195,6 @@ export default function JournalLayout() {
         </nav>
       </main>
     </div>
-  );
-}
-
-function SwitchLink({ href, active, testId, real = false, children }: {
-  href: string; active: boolean; testId: string; real?: boolean; children: React.ReactNode;
-}) {
-  return (
-    <Link href={href} aria-current={active ? "page" : undefined} data-testid={testId}
-      className={`flex min-h-11 items-center justify-center gap-2 px-3 py-2 text-center text-xs font-bold uppercase tracking-wider transition-colors border ${
-        active
-          ? real ? "bg-amber-500/15 text-amber-200 border-amber-400/30" : "bg-primary/10 text-primary border-primary/20"
-          : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground"
-      }`}>
-      {children}
-    </Link>
   );
 }
 

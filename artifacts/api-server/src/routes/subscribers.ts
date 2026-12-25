@@ -234,7 +234,7 @@ router.post("/journal/subscribers/:id/sources", requireJournalSession, requireJo
 
 router.post("/journal/subscribers/:id/decision", requireJournalSession, requireJournalOwner, async (req, res) => {
   const id = Number(req.params.id);
-  // Owner 2026-11-09: approval for a term — a date from the calendar (to the end of that day, Samara time) or N months.
+  // Owner 2026-11-09: approval for a term — a date from the calendar (to the end of that day, Dubai time) or N months.
   const untilRaw = typeof req.body?.until === "string" ? req.body.until : "";
   const months = Number(req.body?.months);
   let term: Term = {};

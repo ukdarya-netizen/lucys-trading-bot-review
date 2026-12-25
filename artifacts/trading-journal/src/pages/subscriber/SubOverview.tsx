@@ -38,7 +38,7 @@ export default function SubOverview() {
             Счёт: {subscription.tradingAccount === "real" ? "реальный" : "демо (VST)"}
             {" · "}Боты: {subscription.tradeSources.length ? subscription.tradeSources.map((x) => BOT_BRAND_NAMES[x as BotSource] ?? x).join(", ") : "не выбраны"}
             {" · "}{positionSettingsText(subscription.positionSettings, subscription.tradingAccount)}
-            {subscription.subscribedUntil ? ` · подписка до ${new Date(subscription.subscribedUntil).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: "Europe/Samara" })}` : ""}
+            {subscription.subscribedUntil ? ` · подписка до ${new Date(subscription.subscribedUntil).toLocaleDateString("ru-RU", { day: "numeric", month: "long", timeZone: "Asia/Dubai" })}` : ""}
           </p>
           <Link href="/journal/my-bot" className="mt-2 inline-block text-xs font-bold text-primary">Изменить в кабинете →</Link>
         </section>

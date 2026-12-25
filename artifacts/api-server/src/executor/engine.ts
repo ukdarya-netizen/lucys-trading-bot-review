@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { pool } from "@workspace/db";
 import { BingXError, decimalAt, exSymbol, type BingX, type Order, type Position } from "./bingx";
 import { LEVERAGE, marginFor, type Account } from "./accounts";
+import { withPublicBotNames } from "../lib/subscribers";
 import { OWNER_NAME, PUBLIC_NAME, positionOverLimit, limitPauseText, type LimitBreach } from "./size-limits";
 import { getPatternSizes, sizeScope } from "./pattern-sizes";
 import {
@@ -65,12 +66,12 @@ export type CommandIn = {
 type Runtime = { acct: Account; ex: BingX; locks: Map<string, Promise<unknown>>; hedge?: boolean };
 
 /** BingX may differ from the source's price at the signal by at most this share before the entry is refused. */
-export const PRICE_MISMATCH = 0.03;
+const PRICE_MISMATCH = 0.03;
 
 /** Owner 2026-11-13: an entry not sent yet is left alone this long (it may wait on BingX limits up to 2 min). */
-export const ENTRY_PREPARE_GRACE_MS = 3 * 60_000;
+const ENTRY_PREPARE_GRACE_MS = 3 * 60_000;
 /** Owner 2026-11-13: an order whose sending timed out is looked up on every reconcile pass this long. */
-export const AMBIGUOUS_ENTRY_WINDOW_MS = 10 * 60_000;
+const AMBIGUOUS_ENTRY_WINDOW_MS = 10 * 60_000;
 
 export const REASON_TEXT: Record<string, string> = {
   stale: "сигнал дошёл позже 10 минут после сообщения источника",
@@ -143,7 +144,7 @@ export function createExecutor(deps: {
   const head = (rt: Runtime, t: { symbol: string; source?: string }) =>
     `${t.source ? `${SRC[t.source] ?? t.source} · ` : ""}${t.symbol.replace(/-?USDT$/, "")} · ${rt.acct.label}`;
   /** To the owner's Telegram and, for a subscriber's account, to his own (`forSubscriber` when his text differs). */
-  const say = async (rt: Runtime, text: string, forSubscriber: string = text) => {
+  const say = async (rt: Runtime, text: string, forSubscriber: string = withPublicBotNames(text)) => {
     const sends: Promise<unknown>[] = [deps.send(text).catch(() => undefined)];
     if (rt.acct.subscriberId !== null && deps.notifyAccount) {
       const safeText = forSubscriber.replace(

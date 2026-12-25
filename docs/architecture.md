@@ -24,7 +24,8 @@ source bot ──POST /api/trading/signals──▶ intake.ts ──▶ ex_inbox
 - **accounts.ts** loads who trades: the owner's account per bot (PAPER / VST / REAL) and every approved
   subscriber with his own encrypted key, sources, size and strategy.
 - **trading-controls.ts** decides per account and signal whether a new entry is allowed (published
-  deployment only, bot switched on, subscriber approved and within his subscription).
+  deployment only, bot switched on, subscriber approved and within his subscription). Its global switch for
+  all subscribers is changed through `POST /api/journal/executor/trading-controls` (owner only).
 
 ## Keeping positions right
 
@@ -39,7 +40,7 @@ source bot ──POST /api/trading/signals──▶ intake.ts ──▶ ex_inbox
 
 - `routes/journal.ts` — owner check (`/journal/access`); all other `/journal/*` routes are owner-only.
 - `routes/executor.ts` — the owner's executor pages: status, Bot Health, signals, trades, settings of
-  each bot, the sources' own strategy reports.
+  each bot, the sources' own strategy reports (the last good answer is kept by `executor/report-cache.ts`).
 - `routes/subscribers.ts` — the owner's subscriber pages (list with balances, profile, decisions).
 - `routes/me.ts` — a subscriber's own cabinet (key, account, strategy, sources, size, trading on/off).
 - `lib/subscriber-bot.ts` — the subscribers' Telegram bot (requests, decisions, subscription end).
@@ -49,4 +50,6 @@ source bot ──POST /api/trading/signals──▶ intake.ts ──▶ ex_inbox
 Schema in `lib/db/src/schema`. Executor tables (created by `executor/store.ts` and its neighbours):
 `ex_inbox`, `ex_trades`, `ex_events`, `ex_source_settings`, `ex_owner_account`, `ex_btc_settings`,
 `ex_paper_state`, `ex_strategy_results`, `ex_tg_outbox`. The subscriber and owner-strategy tables are
-ensured at start by `lib/runtime-tables.ts`, the same in development and production.
+ensured at start by `lib/runtime-tables.ts`, the same in development and production. The schema also keeps
+the tables of the bot that preceded the executor: they hold history in production, and a schema without
+them would make `drizzle-kit push` drop them.

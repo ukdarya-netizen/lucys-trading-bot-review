@@ -17,7 +17,7 @@ const STATUS: Record<string, string> = {
   opening: "открывается", open: "открыта", closing: "закрывается", closed: "закрыта", skipped: "не открыта", failed: "не открыта — ошибка", unknown: "проверяется",
 };
 const ACCOUNT = (id: string) => (id === "owner-paper" ? "PAPER" : id === "owner-vst" ? "VST" : id === "owner-real" ? "REAL" : id.startsWith("sub-") ? `подписчик ${id.split("-")[1]}` : id);
-const when = (v: string | null) => (v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
+const when = (v: string | null) => (v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
 const DAYS: Array<[number, string]> = [[1, "сутки"], [3, "3 дня"], [7, "7 дней"]];
 
 export default function SignalsPage() {

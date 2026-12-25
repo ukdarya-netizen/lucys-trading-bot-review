@@ -142,7 +142,7 @@ export function ensureExecutorTables(): Promise<void> {
   return ready;
 }
 
-export type TradeStatus = "opening" | "open" | "closing" | "closed" | "skipped" | "failed" | "unknown";
+type TradeStatus = "opening" | "open" | "closing" | "closed" | "skipped" | "failed" | "unknown";
 export type Trade = {
   id: number; account_id: string; source: string; source_signal_id: string; symbol: string; side: Side; pattern: string | null;
   env: string; status: TradeStatus; reason: string | null; take_pct: number | null; signal_at: Date; received_at: Date;
@@ -162,11 +162,6 @@ export async function inboxPut(kind: "signal" | "command", messageId: string, so
     [kind, messageId, sourceSignalId, JSON.stringify(body)],
   );
   return (r.rowCount ?? 0) > 0;
-}
-
-export async function inboxGet(messageId: string): Promise<{ body: any } | null> {
-  const r = await pool.query<{ body: any }>("SELECT body FROM ex_inbox WHERE message_id = $1", [messageId]);
-  return r.rows[0] ?? null;
 }
 
 /** Commands received for a signal, oldest first (owner 2026-11-09: replay of commands that were not applied). */

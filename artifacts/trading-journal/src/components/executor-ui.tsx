@@ -11,7 +11,7 @@ import { BotBrand, BOT_BRAND_NAMES, BOT_SOURCES } from "@/components/BotBrand";
 import type { ExecutorTradingControlState } from "@workspace/api-client-react";
 import type { NihilistSettings } from "@/components/NihilistSideSettings";
 
-export type Trade = {
+type Trade = {
   id: number; accountId: string; source: string; sourceName: string; sourceSignalId: string; symbol: string; side: "long" | "short";
   pattern: string | null; env: string; status: string; statusText: string; reason: string | null; reasonText: string | null; takePct: number | null;
   mgmt: string | null; mgmtLabel: string | null; peakPct: number | null;
@@ -20,7 +20,7 @@ export type Trade = {
   liquidationPrice: number | null; margin: number | null; marginAdded: number; exitPrice: number | null; pnl: number | null; pnlPct: number | null;
   price: number | null; unrealized: number | null; unrealizedPct: number | null;
 };
-export type NhSettings = { source: string; enabled: boolean; allocationMode: "percent" | "amount"; allocationValue: number; strategy: string; subscribers: boolean };
+type NhSettings = { source: string; enabled: boolean; allocationMode: "percent" | "amount"; allocationValue: number; strategy: string; subscribers: boolean };
 export type Status = {
   enabled: boolean; asOf: string;
   tradingControls?: ExecutorTradingControlState[];
@@ -42,7 +42,7 @@ export type Status = {
 };
 type Events = { trade: Trade; events: Array<{ id: number; kind: string; detail: Record<string, unknown>; at: string }> };
 
-export type Total = { accountId: string; source: string; sourceName: string; side: "long" | "short"; day?: string | null; closed: number; wins: number; losses: number; liquidations: number; pnl: number; cancelled?: number; cancelledPnl?: number };
+type Total = { accountId: string; source: string; sourceName: string; side: "long" | "short"; day?: string | null; closed: number; wins: number; losses: number; liquidations: number; pnl: number; cancelled?: number; cancelledPnl?: number };
 
 /**
  * Owner 2026-11-16 («VST — это VST, real — это USDT; конфузит с первого взгляда»): every amount carries the money
@@ -53,9 +53,6 @@ export const accountKind = (accountId: string): "REAL" | "VST" | "PAPER" =>
 export const assetOfAccount = (accountId: string): string =>
   ({ REAL: "USDT", VST: "VST", PAPER: "USDT (бумажные)" })[accountKind(accountId)];
 export const ACCOUNT_TEXT: Record<"REAL" | "VST" | "PAPER", string> = { REAL: "реальный счёт, USDT", VST: "демо-счёт VST", PAPER: "бумажная торговля, USDT" };
-
-export const ownerAccountOf = (d: Status) =>
-  d.ownerAccount ?? d.accounts.find((account) => account.id === "owner-vst") ?? null;
 
 export function OwnerAccountNotice({ d }: { d: Status }) {
   const account = d.ownerAccount;
@@ -76,13 +73,13 @@ export function OwnerAccountNotice({ d }: { d: Status }) {
 }
 
 export const dt = (v: string | null) =>
-  v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+  v ? new Date(v).toLocaleString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
 export const px = (v: number | null) => (v === null || !Number.isFinite(v) ? "—" : Number(v.toPrecision(6)).toString().replace(".", ","));
-export const pc = (v: number | null) => (v === null || !Number.isFinite(v) ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2).replace(".", ",")}%`);
+const pc = (v: number | null) => (v === null || !Number.isFinite(v) ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2).replace(".", ",")}%`);
 export const sideText = (s: string) => (s === "long" ? "Лонг" : "Шорт");
 export const sideCls = (s: string) => (s === "long" ? "text-success" : "text-destructive");
 const distPct = (from: number | null, to: number | null) => (from && to ? ((to - from) / from) * 100 : null);
-export const duration = (a: string | null, b: string | null) => {
+const duration = (a: string | null, b: string | null) => {
   if (!a) return "—";
   const ms = (b ? new Date(b).getTime() : Date.now()) - new Date(a).getTime();
   const h = Math.floor(ms / 3_600_000), m = Math.floor((ms % 3_600_000) / 60_000);
@@ -97,13 +94,12 @@ const EVENT_TEXT: Record<string, string> = {
   closed: "Позиция закрыта", skipped: "Не открыта", failed: "Не открыта",
 };
 
-
 /** The executor's status (accounts, settings, trades, totals), every 15 s. */
 export function useExecutor() {
   return useQuery({ queryKey: ["executor-status"], queryFn: () => api<Status>("/journal/executor"), refetchInterval: 15_000 });
 }
 
-export type SourceFilter = "all" | "cab" | "nihilist" | "btc";
+type SourceFilter = "all" | "cab" | "nihilist" | "btc";
 const SF_KEY = "trading-source-filter";
 /** One source filter shared by Обзор, Позиции and История (remembered in this browser). */
 export function useSourceFilter(): [SourceFilter, (v: SourceFilter) => void] {

@@ -9,9 +9,9 @@ import { Seg, SizeInput, marginOf, num } from "@/components/form-bits";
 import { BOT_BRAND_NAMES } from "@/components/BotBrand";
 import { StrategyCard, StrategySection } from "@/components/StrategyCard";
 
-export type Alloc = { mode: "percent" | "amount"; value: number };
-export type FamilyId = "range_1d" | "levels_1d" | "smc_4h" | "smc_1d" | "cascade";
-export type FamilyRule = { on: boolean; sides: "both" | "long" | "short"; leverage: number | null; alloc: Alloc | null };
+type Alloc = { mode: "percent" | "amount"; value: number };
+type FamilyId = "range_1d" | "levels_1d" | "smc_4h" | "smc_1d" | "cascade";
+type FamilyRule = { on: boolean; sides: "both" | "long" | "short"; leverage: number | null; alloc: Alloc | null };
 export type BtcMm = { alloc: Alloc; leverage: number | null; reserve: number | null; families: Record<FamilyId, FamilyRule> };
 export type BtcMmFamily = { id: FamilyId; label: string; signalLeverage: number; maxStopPct: number };
 
@@ -21,7 +21,7 @@ const BUFFER_PCT = 0.5;
 const FEES_PCT = 0.1;
 
 /** What one trade of a family risks at the largest stop of its profile (a ceiling, never a typical value). */
-export function riskOf(margin: number | null, leverage: number, maxStopPct: number) {
+function riskOf(margin: number | null, leverage: number, maxStopPct: number) {
   if (margin === null) return null;
   const notional = margin * leverage;
   const loss = (notional * (maxStopPct + FEES_PCT)) / 100;
@@ -49,7 +49,7 @@ function LeverageChoice({ value, onChange, max }: { value: number | null; onChan
 }
 
 const SIDE_TEXT = { both: "лонг и шорт", long: "только лонг", short: "только шорт" } as const;
-export const BTCMM_DESCRIPTION = "50% позиции закрывается на цели 1, стоп переносится на вход; остаток — на цели 2. "
+const BTCMM_DESCRIPTION = "50% позиции закрывается на цели 1, стоп переносится на вход; остаток — на цели 2. "
   + "Если цели не достигнуты — закрытие по сроку: паттерны 1D — до 45 дней, 4h и каскад — до 10 дней.";
 
 /**
@@ -216,9 +216,9 @@ export function BtcMmReport({ families }: { families: BtcMmFamily[] }) {
     <StrategySection title={`Как вести сделки ${BOT_BRAND_NAMES.btc} — результаты`} current={`Как ${BOT_BRAND_NAMES.btc}`}>
       <div className="flex flex-wrap items-center gap-3">
         <Seg value={fam} onChange={setFam} options={[["all", "все паттерны"], ...(r?.families ?? families).map((f): [string, string] => [f.id, f.label])]} />
-        <span className="text-xs text-muted-foreground">{q.isLoading ? "Загрузка…" : q.error ? (q.error as Error).message : r ? `посчитано ${new Date(r.asOf).toLocaleString("ru-RU", { timeZone: "Europe/Samara" })}` : ""}</span>
+        <span className="text-xs text-muted-foreground">{q.isLoading ? "Загрузка…" : q.error ? (q.error as Error).message : r ? `посчитано ${new Date(r.asOf).toLocaleString("ru-RU", { timeZone: "Asia/Dubai" })}` : ""}</span>
       </div>
-      {r?.staleError && <p className="text-xs text-destructive">{BOT_BRAND_NAMES.btc} сейчас не отвечает ({r.staleError}) — показан расчёт от {new Date(r.staleAt ?? r.asOf).toLocaleString("ru-RU", { timeZone: "Europe/Samara" })}.</p>}
+      {r?.staleError && <p className="text-xs text-destructive">{BOT_BRAND_NAMES.btc} сейчас не отвечает ({r.staleError}) — показан расчёт от {new Date(r.staleAt ?? r.asOf).toLocaleString("ru-RU", { timeZone: "Asia/Dubai" })}.</p>}
       {r && (
         <p className="text-xs text-muted-foreground">
           Расчёт самого {BOT_BRAND_NAMES.btc} по его сигналам: каждую сделку ведут каждым способом (тот же вход, стоп и срок). Результат — сумма движения цены в % (без плеча и без пересчёта в валюту), с комиссиями.

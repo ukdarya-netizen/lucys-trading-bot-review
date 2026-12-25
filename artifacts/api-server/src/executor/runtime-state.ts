@@ -6,8 +6,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Executor } from "./engine";
 import type { createPaperFetch } from "./paper";
 
-export type SyncState = { at: number | null; ok: boolean | null; error: string | null };
-export type ReconcilePass = {
+type SyncState = { at: number | null; ok: boolean | null; error: string | null };
+type ReconcilePass = {
   at: number | null; ms: number | null; ok: boolean | null; error: string | null;
   accounts: Array<{ id: string; label: string; ok: boolean; error: string | null }>;
 };

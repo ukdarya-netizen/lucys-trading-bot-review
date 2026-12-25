@@ -25,7 +25,7 @@ export function nhDatasets(data: NhResponse | undefined): NhDataset[] {
 }
 /** Nihilist reports longs (that pass its filter) and shorts apart; per strategy both sides. */
 export const NH_SIDES: Array<[Group, string]> = [["long_filtered", "Лонги"], ["short", "Шорты"]];
-export function nhStrategies(ds: NhDataset | null): Array<{ id: string; label: string; sides: Array<[string, Stats | undefined]> }> {
+function nhStrategies(ds: NhDataset | null): Array<{ id: string; label: string; sides: Array<[string, Stats | undefined]> }> {
   if (!ds) return [];
   const base = ds.groups?.long_filtered ?? ds.groups?.short ?? [];
   return base.map((m) => ({
@@ -52,7 +52,7 @@ const PERIODS: Array<[number, string]> = [[180, "180 дней"], [90, "90 дне
 
 const fmt = (v: number, d = 1) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("ru-RU", { maximumFractionDigits: d })}`;
 const tone = (v: number | null) => (v === null ? "" : v > 0 ? "text-success" : v < 0 ? "text-destructive" : "");
-const d8 = (s: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU", { timeZone: "Europe/Samara", day: "2-digit", month: "2-digit" }) : "—");
+const d8 = (s: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU", { timeZone: "Asia/Dubai", day: "2-digit", month: "2-digit" }) : "—");
 
 export function useCabReport(days: number) {
   return useQuery({ queryKey: ["me-bot-cab", days], queryFn: () => api<CabReport>(`/me/bot-report/cab${days ? `?days=${days}` : ""}`), refetchInterval: 300_000 });

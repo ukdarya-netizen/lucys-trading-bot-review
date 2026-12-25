@@ -42,7 +42,7 @@ export function plausibleBingXKey(value: unknown): value is string {
 // BingX key permission codes (GET /openApi/v1/account/apiPermissions):
 // 1 spot trading, 2 read, 3 perpetual futures trading, 4 universal transfer,
 // 5 withdraw, 7 sub-account transfer. Any money-moving right is refused.
-export const FORBIDDEN_KEY_PERMISSIONS: readonly number[] = Object.freeze([4, 5, 7]);
+const FORBIDDEN_KEY_PERMISSIONS: readonly number[] = Object.freeze([4, 5, 7]);
 
 type Fetch = typeof fetch;
 

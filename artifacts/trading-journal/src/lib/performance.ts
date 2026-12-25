@@ -21,7 +21,7 @@ export type ResultTrade = {
   closeReason?: string | null;
 };
 
-export type Summary = {
+type Summary = {
   trades: number;
   counted: number;
   unknown: number;
@@ -45,7 +45,7 @@ export type Summary = {
 // Results within ±0.000001 USDT are break-even, not wins or losses.
 const EPSILON = 1e-6;
 
-export function periodStart(period: PeriodId, now: number): number | null {
+function periodStart(period: PeriodId, now: number): number | null {
   const days = PERIODS.find((item) => item.id === period)?.days ?? null;
   return days === null ? null : now - days * 24 * 60 * 60 * 1000;
 }
@@ -105,23 +105,23 @@ export function summarize(trades: ResultTrade[]): Summary {
 }
 
 const dayFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Samara", year: "numeric", month: "2-digit", day: "2-digit",
+  timeZone: "Asia/Dubai", year: "numeric", month: "2-digit", day: "2-digit",
 });
 
-export function samaraDay(iso: string): string | null {
+function dubaiDay(iso: string): string | null {
   const at = Date.parse(iso);
   return Number.isFinite(at) ? dayFormatter.format(new Date(at)) : null;
 }
 
-export type DailyPoint = { day: string; pnl: number; cumulative: number; trades: number };
+type DailyPoint = { day: string; pnl: number; cumulative: number; trades: number };
 
-// One point per calendar day (Samara time) between the first and last close,
+// One point per calendar day (Dubai time) between the first and last close,
 // including quiet days, so the curve's time axis is honest.
 export function dailySeries(trades: ResultTrade[]): DailyPoint[] {
   const byDay = new Map<string, { pnl: number; trades: number }>();
   for (const trade of trades) {
     if (trade.pnlUsdt === null || !Number.isFinite(trade.pnlUsdt)) continue;
-    const day = samaraDay(trade.closedAt);
+    const day = dubaiDay(trade.closedAt);
     if (!day) continue;
     const entry = byDay.get(day) ?? { pnl: 0, trades: 0 };
     entry.pnl += trade.pnlUsdt;
@@ -142,20 +142,11 @@ export function dailySeries(trades: ResultTrade[]): DailyPoint[] {
   return result;
 }
 
-export function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
-  const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const name = key(item);
-    groups.set(name, [...(groups.get(name) ?? []), item]);
-  }
-  return groups;
-}
-
 function round(value: number) {
   return Number(value.toFixed(6));
 }
 
-export const PATTERN_NAMES: Record<string, string> = {
+const PATTERN_NAMES: Record<string, string> = {
   liquidation_cascade: "Liquidation Cascade",
   balanced_grind: "Balanced Grind",
   impulse_buy: "Impulse Buy",
@@ -165,36 +156,6 @@ export const PATTERN_NAMES: Record<string, string> = {
 export function patternName(id: string | null): string {
   if (!id) return "Без паттерна";
   return PATTERN_NAMES[id] ?? id.replaceAll("_", " ");
-}
-
-// Groups of VST close reasons the owner actually cares about.
-export function closeReasonGroup(reason: string | null | undefined): { id: string; label: string } {
-  switch (reason) {
-    case "fixed_price_take_profit_5pct":
-      return { id: "take5", label: "Тейк +5%" };
-    case "fixed_price_take_profit_8pct":
-      return { id: "take8", label: "Тейк +8%" };
-    case "fixed_price_take_profit_10pct":
-      return { id: "take10", label: "Тейк +10%" };
-    case "protective_stop":
-    case "breakeven_stop":
-    case "runner_stop":
-    case "percentage_point_trailing_stop":
-    case "protected_profit_floor":
-    case "runner_break_even_unavailable_at_or_below_entry":
-      return { id: "stop", label: "Стоп-лосс" };
-    case "source_closed":
-    case "source_command_close":
-    case "source_withdrawal":
-      return { id: "source", label: "Закрыто по сигналу AltBullet" };
-    case "manual_owner_resolution":
-    case "external_close_verified_flat":
-      return { id: "manual", label: "Закрыто вручную / вне бота" };
-    case "exchange_history_provenance":
-      return { id: "history", label: "Восстановлено по истории биржи" };
-    default:
-      return { id: "other", label: "Другое" };
-  }
 }
 
 export function formatUsdt(value: number | null | undefined, digits = 2): string {

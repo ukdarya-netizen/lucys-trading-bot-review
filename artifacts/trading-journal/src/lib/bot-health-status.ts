@@ -1,5 +1,5 @@
 export type BotHealthLevel = "ok" | "warn" | "crit";
-export type BotHealthOverall = "ok" | "degraded" | "critical";
+type BotHealthOverall = "ok" | "degraded" | "critical";
 
 export type BotHealthCheck = {
   id: string;

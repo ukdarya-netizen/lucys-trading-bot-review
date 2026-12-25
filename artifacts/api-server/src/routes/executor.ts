@@ -16,7 +16,7 @@ import { CONTROL_TARGETS, getTradingControl, productionTrading, saveTradingContr
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 import { telegramSender } from "../executor/telegram";
 import { getSourceSettings, type SourceSettings } from "../executor/store";
-import { getResult, putResult } from "../executor/strategy-results";
+import { getResult, putResult } from "../executor/report-cache";
 
 /** Owner: the new executor's accounts, trades and events (owner 2026-11-02). */
 const router: IRouter = Router();
@@ -224,7 +224,7 @@ router.get("/journal/executor/btcmm-report", requireJournalSession, requireJourn
  * Owner 2026-11-16: a report read from another bot is kept here after every good answer; when that bot does not
  * answer (publishing, error, timeout) the last good one is shown with the error, never an empty page.
  */
-export async function cached(key: string, out: { status: number; body: any }, good: (b: any) => boolean): Promise<{ status: number; body: any }> {
+async function cached(key: string, out: { status: number; body: any }, good: (b: any) => boolean): Promise<{ status: number; body: any }> {
   if (out.status === 200 && good(out.body)) {
     await putResult(key, { at: Date.now(), body: out.body }).catch(() => undefined);
     return out;

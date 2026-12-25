@@ -43,7 +43,7 @@ async function ownerStrategyRow(): Promise<{ strategy: string; pattern_exit: str
 
 export type OwnerMode = "paper" | "vst" | "real";
 export type OwnerAccountRow = { mode: OwnerMode; api_key_encrypted: string | null; api_secret_encrypted: string | null };
-export async function ownerAccountRow(): Promise<OwnerAccountRow | null> {
+async function ownerAccountRow(): Promise<OwnerAccountRow | null> {
   try {
     const r = await pool.query("SELECT mode, api_key_encrypted, api_secret_encrypted FROM ex_owner_account WHERE id = 1");
     return r.rows[0] ?? null;
@@ -101,7 +101,7 @@ export function ownerKeyFor(mode: OwnerMode, row: OwnerAccountRow | null): { key
 }
 
 /** One owner account (PAPER / VST / REAL) trading the given bots; null when it has no key. */
-export function ownerAccountFor(mode: OwnerMode, row: OwnerAccountRow | null, strategy: Strategy, sources: Set<string>): Account | null {
+function ownerAccountFor(mode: OwnerMode, row: OwnerAccountRow | null, strategy: Strategy, sources: Set<string>): Account | null {
   const base = { allocation: { mode: "percent" as const, value: 1 }, strategy, startedAt: 0, subscriberId: null, sources };
   if (mode === "paper") return { ...base, id: "owner-paper", label: "PAPER", env: "vst", key: "paper", secret: "paper", paper: true };
   const k = ownerKeyFor(mode, row);
@@ -110,7 +110,7 @@ export function ownerAccountFor(mode: OwnerMode, row: OwnerAccountRow | null, st
 }
 
 /** Owner accounts that still hold open trades (a bot moved to another account: these are led to the end where they are). */
-export async function ownerModesWithOpenTrades(): Promise<Set<OwnerMode>> {
+async function ownerModesWithOpenTrades(): Promise<Set<OwnerMode>> {
   try {
     const r = await pool.query<{ account_id: string }>(
       "SELECT DISTINCT account_id FROM ex_trades WHERE account_id LIKE 'owner-%' AND status IN ('opening','open','closing','unknown')");
@@ -121,7 +121,7 @@ export async function ownerModesWithOpenTrades(): Promise<Set<OwnerMode>> {
 }
 
 /** The owner's accounts: one per mode a bot is set to, plus any mode that still has open trades. */
-export async function ownerAccounts(): Promise<Account[]> {
+async function ownerAccounts(): Promise<Account[]> {
   const row = await ownerAccountRow();
   const modes = await ownerBotModes(row);
   const open = await ownerModesWithOpenTrades();

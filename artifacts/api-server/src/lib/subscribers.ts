@@ -77,6 +77,18 @@ export function ensureSubscribersTable(pool: Pool): Promise<true> {
   return pending;
 }
 
+/** The bots' public names: everything a subscriber reads uses them (the owner's own texts keep CAB / Нигилист). */
+export const PUBLIC_BOT_NAME: Readonly<Record<string, string>> = Object.freeze({
+  cab: "Crypto Alts Bullet", nihilist: "Nihilyst Crypto Trading", btc: "Bitcoin Margin Master",
+});
+
+/** The owner's text for a subscriber: the bots' short internal names replaced by their public names. */
+export function withPublicBotNames(text: string): string {
+  return text.replace(/\bCAB\b/g, PUBLIC_BOT_NAME.cab!)
+    .replace(/Нигилист[а-яё]*/g, PUBLIC_BOT_NAME.nihilist!)
+    .replace(/Bitcoin MM\b/g, PUBLIC_BOT_NAME.btc!);
+}
+
 /** Strategies a subscriber can pick (owner 2026-10-28; the same set as the owner's). */
 export const SUBSCRIBER_STRATEGIES = TRADING_STRATEGIES;
 
@@ -101,13 +113,13 @@ export function subscriberTelegramLabel(row: Row): string {
 
 // ---- position size profile ----
 // allocation.mode "percent": margin per trade = balance * value / 100; "amount": value in the account's asset.
-export const MARGIN_MODES = Object.freeze(["ISOLATED", "CROSSED"] as const);
+const MARGIN_MODES = Object.freeze(["ISOLATED", "CROSSED"] as const);
 export const SUBSCRIBER_LEVERAGE_CHOICES = Object.freeze([1, 2, 3, 5, 10, 15, 20, 25]);
 export const ALLOCATION_LIMITS = Object.freeze({
   percent: Object.freeze({ min: 0.1, max: 100 }),
   amount: Object.freeze({ min: 1, max: 1_000_000 }),
 });
-export type PositionProfile = Readonly<{ leverage: number; marginMode: typeof MARGIN_MODES[number];
+type PositionProfile = Readonly<{ leverage: number; marginMode: typeof MARGIN_MODES[number];
   allocation: Readonly<{ mode: keyof typeof ALLOCATION_LIMITS; value: number }> }>;
 
 /** Validates and freezes a profile; throws a RangeError with a machine-readable message otherwise. */

@@ -8,7 +8,7 @@
 export const TRADE_PATTERNS = Object.freeze([
   "stealth_breakout", "neon_support_bounce", "impulse_buy", "liquidation_cascade",
 ] as const);
-export type TradePattern = typeof TRADE_PATTERNS[number];
+type TradePattern = typeof TRADE_PATTERNS[number];
 
 export const TRADE_PATTERN_LABELS: Readonly<Record<TradePattern, string>> = Object.freeze({
   stealth_breakout: "Stealth Breakout",
@@ -23,7 +23,7 @@ export const EXIT_CHOICES = Object.freeze({
   take8: { label: "Полная фиксация на +8%", exitStrategy: "full_take_8pct" },
   take10: { label: "Полная фиксация на +10%", exitStrategy: "full_take_10pct" },
 });
-export type ExitChoice = keyof typeof EXIT_CHOICES;
+type ExitChoice = keyof typeof EXIT_CHOICES;
 
 export const TRADING_STRATEGIES = Object.freeze({
   follow_cab: { label: "Полностью следовать за ботом", available: true },
@@ -32,7 +32,7 @@ export const TRADING_STRATEGIES = Object.freeze({
   take10: { label: "Полная фиксация на +10%", available: true },
   patterns: { label: "По паттернам", available: true },
 });
-export type TradingStrategyId = keyof typeof TRADING_STRATEGIES;
+type TradingStrategyId = keyof typeof TRADING_STRATEGIES;
 
 export type StrategyChoice = { strategy?: string | null; patternExit?: string | null; patterns?: string | string[] | null };
 export type ResolvedStrategy = Readonly<{
@@ -44,7 +44,7 @@ export type ResolvedStrategy = Readonly<{
 }>;
 
 /** Normalizes a stored pattern list ("a,b" text or array) to a sorted array without repeats. */
-export function parsePatterns(value: unknown): string[] {
+function parsePatterns(value: unknown): string[] {
   const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
   return [...new Set(list.map((v) => String(v).trim()).filter(Boolean))].sort();
 }

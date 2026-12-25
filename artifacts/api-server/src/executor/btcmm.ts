@@ -14,10 +14,10 @@
 import { pool } from "@workspace/db";
 import { LIQ_BUFFER, type Side } from "./plan";
 
-export type Alloc = { mode: "percent" | "amount"; value: number };
-export type FamilyId = "range_1d" | "levels_1d" | "smc_4h" | "smc_1d" | "cascade";
-export type FamilyRule = { on: boolean; sides: "both" | "long" | "short"; leverage: number | null; alloc: Alloc | null };
-export type BtcMm = { alloc: Alloc; leverage: number | null; reserve: number | null; families: Record<FamilyId, FamilyRule> };
+type Alloc = { mode: "percent" | "amount"; value: number };
+type FamilyId = "range_1d" | "levels_1d" | "smc_4h" | "smc_1d" | "cascade";
+type FamilyRule = { on: boolean; sides: "both" | "long" | "short"; leverage: number | null; alloc: Alloc | null };
+type BtcMm = { alloc: Alloc; leverage: number | null; reserve: number | null; families: Record<FamilyId, FamilyRule> };
 
 export const BTC_MAX_LEVERAGE = 125;
 /** The families, the signal's leverage and the largest stop of its profile (Bitcoin MM: 1D ×10 ≤7.68%, 4h ×20 ≤3.68%). */
@@ -28,7 +28,7 @@ export const FAMILIES: Array<{ id: FamilyId; label: string; match: RegExp; signa
   { id: "smc_1d", label: "Smart Money 1D", match: /^smc_1d_/, signalLeverage: 10, maxStopPct: 7.68 },
   { id: "cascade", label: "Каскад ликвидаций", match: /^lc_/, signalLeverage: 20, maxStopPct: 3.68 },
 ];
-export const familyOf = (pattern: string | null | undefined): FamilyId | null =>
+const familyOf = (pattern: string | null | undefined): FamilyId | null =>
   pattern ? FAMILIES.find((f) => f.match.test(pattern))?.id ?? null : null;
 
 export const btcMmDefault = (): BtcMm => ({
@@ -40,7 +40,7 @@ const okAlloc = (a: any): a is Alloc => a && (a.mode === "percent" || a.mode ===
 const okLev = (v: any) => v === null || (Number.isInteger(v) && v >= 1 && v <= BTC_MAX_LEVERAGE);
 
 /** Validates a whole settings object; returns an error code or the clean settings. */
-export function validBtcMm(b: any): { ok: true; value: BtcMm } | { ok: false; code: string } {
+function validBtcMm(b: any): { ok: true; value: BtcMm } | { ok: false; code: string } {
   if (!b || typeof b !== "object") return { ok: false, code: "invalid_payload" };
   if (!okAlloc(b.alloc)) return { ok: false, code: "invalid_allocation" };
   if (!okLev(b.leverage)) return { ok: false, code: "invalid_leverage" };
@@ -94,7 +94,7 @@ export function planBtcMm(s: BtcMm, pattern: string | null, side: Side, signalLe
 }
 
 /** BingX BTC maintenance margin (lowest tier), for the estimate before the entry. */
-export const BTC_MMR = 0.004;
+const BTC_MMR = 0.004;
 /**
  * Margin to add so that liquidation is beyond the stop by the bot's buffer, estimated before the entry
  * (isolated linear: liquidation ≈ entry × (1 ∓ 1/leverage ± mmr); adding Δ moves it by Δ / qty).

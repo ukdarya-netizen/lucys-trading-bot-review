@@ -80,7 +80,7 @@ export const px = (v: number | null) => {
   return a >= 100 ? v.toFixed(2) : a >= 1 ? v.toFixed(4) : Number(v.toPrecision(4)).toString();
 };
 export const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Samara" }) : "—";
+  iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dubai" }) : "—";
 export function duration(from: string | null, to: string | null) {
   if (!from) return "—";
   const ms = (to ? Date.parse(to) : Date.now()) - Date.parse(from);

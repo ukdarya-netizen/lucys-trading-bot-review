@@ -2,7 +2,7 @@ import { pool } from "@workspace/db";
 import { isBot, type Account, type Bot } from "./accounts";
 
 export const CONTROL_TARGETS = ["owner", "subscribers"] as const;
-export type ControlTarget = typeof CONTROL_TARGETS[number];
+type ControlTarget = typeof CONTROL_TARGETS[number];
 const controlKey = (target: ControlTarget) => `__control_${target}_vst__`;
 // REPLIT_DEPLOYMENT is supplied only to the published service; a local production build is not permission to trade.
 export const productionTrading = () => process.env.REPLIT_DEPLOYMENT === "1" && process.env.NODE_ENV !== "development";

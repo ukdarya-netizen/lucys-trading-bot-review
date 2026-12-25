@@ -15,7 +15,7 @@ import { nihilistStrategies, nihilistStrategy } from "../executor/plan";
 import { describeNihilistSettings, getNihilistSettings, saveNihilistSideSettings, validNihilistSettings } from "../executor/nihilist-settings";
 import { requireJournalSession } from "../middlewares/journalAccess";
 import { decryptSecret, encryptSecret, forbiddenPermissions, plausibleBingXKey, readBingXKeyPermissions, subscriberKeysConfigured } from "../lib/subscriber-keys";
-import { ALLOCATION_LIMITS, SUBSCRIBER_LEVERAGE_CHOICES, ensureSubscribersTable, normalizePositionProfile, subscriberAccount, subscriberTradingStrategy } from "../lib/subscribers";
+import { ALLOCATION_LIMITS, PUBLIC_BOT_NAME, SUBSCRIBER_LEVERAGE_CHOICES, ensureSubscribersTable, normalizePositionProfile, subscriberAccount, subscriberTradingStrategy } from "../lib/subscribers";
 import { describeTradingStrategy } from "../lib/trading-strategy";
 
 import { ACCOUNT_NAME, type Row, STRATEGY_ERRORS, notifyOwner, notifySubscriber, openPositionsAnywhere, publicView, realAccountBalance, refuse, sizeLimitPause, sizeLimitRefusal, sizeText, strategies, strategyChoiceFrom, strategyChoices, subscriberEquity, subscriberFor, subscriberTradingReadiness } from "../lib/subscriber-cabinet";
@@ -230,13 +230,13 @@ router.post("/me/telegram", async (req, res) => {
   if (updated.trading_enabled) {
     const account = subscriberAccount(updated);
     const sources = String(updated.trade_sources ?? "cab").split(",").filter(Boolean)
-      .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
+      .map((s) => PUBLIC_BOT_NAME[s] ?? s).join(" + ");
     const strategy = subscriberTradingStrategy(updated);
     const sent = await sendTelegram(raw, [
       "📋 Текущее состояние торговли:",
       `Режим: ${account === "real" ? "REAL" : "VST"} · запущена.`,
       `Источники: ${sources || "—"}.`,
-      `Стратегия CAB: ${strategy ? describeTradingStrategy(strategy) : "—"}.`,
+      `Стратегия ${PUBLIC_BOT_NAME.cab}: ${strategy ? describeTradingStrategy(strategy) : "—"}.`,
     ].join("\n"));
     if (!sent) req.log.warn({ subscriberId: row.id }, "subscriber trading status was not accepted by Telegram");
   }
@@ -264,7 +264,7 @@ router.get("/me/sources", async (req, res) => {
 router.post("/me/nihilist-sides", async (req, res) => {
   const row = await subscriberFor(req);
   if (row.status !== "approved") return refuse(res, 403, "not_approved", "Заявка ещё не одобрена");
-  if (!validNihilistSettings(req.body)) return refuse(res, 422, "invalid_nihilist_settings", "Выберите стороны и стратегии Нигилиста");
+  if (!validNihilistSettings(req.body)) return refuse(res, 422, "invalid_nihilist_settings", `Выберите стороны и стратегии ${PUBLIC_BOT_NAME.nihilist}`);
   const key = `sub-${row.id}`;
   const previous = await getNihilistSettings(key);
   const settings = await saveNihilistSideSettings(key, req.body);
@@ -287,7 +287,7 @@ router.post("/me/sources", async (req, res) => {
   const overLimit = await sizeLimitRefusal(row, String(row.allocation_mode ?? "percent"), Number(row.allocation_value ?? 1), value.split(","));
   if (overLimit) return refuse(res, 422, "size_limit", overLimit);
   await pool.query("UPDATE subscribers SET trade_sources = $2, version = version + 1, updated_at = now() WHERE id = $1", [row.id, value]);
-  const sourceText = value.split(",").map((s) => (s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист")).join(" + ");
+  const sourceText = value.split(",").map((s) => PUBLIC_BOT_NAME[s] ?? s).join(" + ");
   notifyOwner(row, [`Сигналы для торговли: ${sourceText}.`]);
   await notifySubscriber(row, [`📡 Источники сигналов изменены: ${sourceText}.`], req);
   res.json({ chosen: value.split(",") });
@@ -416,36 +416,31 @@ router.post("/me/trading", async (req, res) => {
     if (!row.trading_enabled) {
       const account = subscriberAccount(row);
       const sources = String(row.trade_sources ?? "cab").split(",").filter(Boolean)
-        .map((s) => s === "cab" ? "CAB" : s === "btc" ? "Bitcoin MM" : "Нигилист").join(" + ");
+        .map((s) => PUBLIC_BOT_NAME[s] ?? s).join(" + ");
       const strategy = subscriberTradingStrategy(row);
       await notifySubscriber(row, [
         `▶️ Торговля запущена · ${account === "real" ? "REAL" : "VST"}.`,
         `Источники: ${sources || "—"}.`,
         ...(String(row.trade_sources ?? "cab").split(",").includes("cab")
-          ? [`Стратегия CAB: ${strategy ? describeTradingStrategy(strategy) : "—"}.`]
+          ? [`Стратегия ${PUBLIC_BOT_NAME.cab}: ${strategy ? describeTradingStrategy(strategy) : "—"}.`]
           : []),
         "Бот подключит счёт в течение ~20 секунд и будет присылать уведомления об открытии, переносе стопа, частичном закрытии и закрытии новых сделок.",
       ], req);
     }
   } else {
     const account = subscriberAccount(row);
-    // Announced here (always, at once); the worker sees this state and does not repeat it.
     await pool.query(
-      `UPDATE subscribers SET trading_enabled = false, trading_stopped_at = now(), updated_at = now(),
-         trading_notice = $2 WHERE id = $1`,
-      [row.id, `${account}:off`],
+      "UPDATE subscribers SET trading_enabled = false, trading_stopped_at = now(), updated_at = now() WHERE id = $1",
+      [row.id],
     );
     if (row.trading_enabled) {
       const open = await openPositionsAnywhere(row.id);
       notifyOwner(row, [`BingX ${account === "real" ? "REAL" : "VST"} · Нажат «Стоп»: торговля на ${account === "real" ? "РЕАЛЬНОМ счёте" : "демо-счёте"} остановлена.`,
         open ? `Новые сделки не открываются; открытые (${open}) бот доведёт до закрытия.` : "Открытых сделок нет."]);
-      const delivered = await notifySubscriber(row, [
+      await notifySubscriber(row, [
         `⏹ Торговля остановлена · ${account === "real" ? "REAL" : "VST"}.`,
         open ? `Новые сделки не открываются; открытые позиции (${open}) бот продолжит сопровождать.` : "Открытых позиций нет.",
       ], req);
-      if (delivered) {
-        await pool.query("UPDATE subscribers SET trading_notice = $2 WHERE id = $1", [row.id, `${account}:off:complete`]);
-      }
     }
   }
   res.json({ tradingEnabled: enable });
