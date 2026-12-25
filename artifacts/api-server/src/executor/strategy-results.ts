@@ -254,9 +254,6 @@ export async function runStrategyResultsPass(log: (m: string, e?: unknown) => vo
 }
 
 /** Disabled: strategy reports now use actual REAL closed trades from ex_trades only. */
-export function startStrategyResults(_log: (m: string, e?: unknown) => void): void {
-  // No background candle simulations.
-}
 
 // ---------------- reports in the shapes the pages already show ----------------
 type Row = { pnlPct: number; openedAt: number; closedAt: number; reason: Reason | null };

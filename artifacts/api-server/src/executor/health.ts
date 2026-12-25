@@ -5,6 +5,7 @@ import { REASON_TEXT } from "./engine";
 import { getIntakeHealthSnapshot } from "./intake";
 import { getSecurityHealth } from "../lib/security-monitor";
 import { S } from "./runtime-state";
+import { subscriptionPassAt } from "../lib/subscriber-bot";
 import { SYNC_SOURCES, executorEnabled } from "./index";
 import { SOURCE_NAME, STATUS_TEXT, inboxBySource, iso } from "./status";
 
@@ -51,7 +52,7 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
 
   const [
     stuckRows, unannouncedRows, errorRows, failedRows, activeRows, signalOutcomeRows,
-    signalRejectRows, commandRows, subscriberRows, telegramRows, telegramErrorRows, strategyPassRows,
+    signalRejectRows, commandRows, subscriberRows, telegramRows, telegramErrorRows,
     latestCommandRows,
   ] = await Promise.all([
     read("Сделки с зависшим исполнением", `SELECT id, account_id, source, symbol, side, status, received_at, updated_at FROM ex_trades
@@ -114,7 +115,6 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     read("Последняя ошибка Telegram", `SELECT last_error, created_at FROM ex_tg_outbox
       WHERE last_error IS NOT NULL AND created_at > now() - interval '7 days'
       ORDER BY id DESC LIMIT 1`),
-    read("Последний расчёт стратегий", `SELECT body->>'at' AS at FROM ex_strategy_results WHERE key = 'pass' LIMIT 1`),
     read("Последняя принятая команда", `SELECT body->>'commandId' AS command_id, body->>'type' AS command_type,
           body->>'closeFractionOfInitial' AS close_fraction,
           CASE WHEN source_signal_id LIKE 'nh-%' THEN 'nihilist'
@@ -503,11 +503,6 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     ...(!telegramRows.length ? { missingData: ["Не удалось прочитать ex_tg_outbox."] } : {}),
   });
 
-  const strategyPassRaw = strategyPassRows[0]?.at;
-  const strategyPassNum = Number(strategyPassRaw);
-  const strategyPassAt = Number.isFinite(strategyPassNum) && strategyPassNum > 0
-    ? strategyPassNum
-    : strategyPassRaw ? Date.parse(String(strategyPassRaw)) : NaN;
   const taskThreshold = (intervalMs: number) => intervalMs * 1.5;
   const taskLevel = (
     lastAt: number | null,
@@ -541,14 +536,13 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
       };
     }),
     {
-      name: "Пересчёт результатов стратегий",
-      intervalMs: 15 * 60_000,
-      lastAt: Number.isFinite(strategyPassAt) ? strategyPassAt : null,
-      level: taskLevel(Number.isFinite(strategyPassAt) ? strategyPassAt : null, 15 * 60_000, process.env.REPLIT_DEPLOYMENT === "1", 2 * 60_000),
-      detail: Number.isFinite(strategyPassAt) ? `каждые 15 мин · ${new Date(strategyPassAt).toISOString()}` : "нет данных",
+      // Runs only in the published deployment (lib/subscriber-bot.ts), every minute.
+      name: "Проверка подписок и уведомления",
+      intervalMs: 60_000,
+      lastAt: subscriptionPassAt(),
+      level: taskLevel(subscriptionPassAt(), 60_000, process.env.REPLIT_DEPLOYMENT === "1", 60_000),
+      detail: subscriptionPassAt() ? `каждые 60 с · ${new Date(subscriptionPassAt()!).toISOString()}` : "нет данных",
     },
-    { name: "Аудит funding", intervalMs: 15 * 60_000, lastAt: null, level: "warn" as const, detail: "нет данных о последнем запуске" },
-    { name: "Проверка подписок и уведомления", intervalMs: 60_000, lastAt: null, level: "warn" as const, detail: "нет данных о последнем запуске" },
   ];
   const backgroundLevel: CheckLevel = backgroundTasks.some((task) => task.level === "crit") ? "crit"
     : backgroundTasks.some((task) => task.level === "warn") ? "warn" : "ok";
@@ -558,7 +552,6 @@ async function healthRead(label: string, sql: string, values: unknown[] = [], mi
     level: backgroundLevel,
     summary: "Просрочка становится критической после интервала плюс половина интервала.",
     details: backgroundTasks.map((task) => `${task.name}: ${task.detail}${task.level === "crit" ? " · CRITICAL" : ""}`),
-    missingData: ["Для аудита funding и проверки подписок нет общего счётчика последнего запуска; в интерфейсе показано «нет данных»."],
   });
 
   const securitySummary = security.level === "crit" ? security.reasons.join("; ") || "Критические события безопасности."

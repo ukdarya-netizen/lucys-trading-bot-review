@@ -209,6 +209,9 @@ export async function announceRequest(r: SubRow): Promise<void> {
 }
 
 // ---------------- subscription end ----------------
+let lastExpiryPassAt: number | null = null;
+/** When the last subscription check finished (Bot Health). */
+export const subscriptionPassAt = (): number | null => lastExpiryPassAt;
 /** Reminders 3 days and 1 day before; at the end trading stops, subscriber and owner are told. */
 export async function expiryPass(now = new Date()): Promise<void> {
   const { rows } = await pool.query(
@@ -341,7 +344,8 @@ export function startSubscriberBot(log: (msg: string, extra?: unknown) => void):
       }
     }
   })();
-  const tick = () => void expiryPass().catch((e) => log("subscriber bot: expiry pass failed", e));
+  const tick = () => void expiryPass().then(() => { lastExpiryPassAt = Date.now(); })
+    .catch((e) => log("subscriber bot: expiry pass failed", e));
   tick();
   setInterval(tick, 60_000).unref?.(); // the end is announced within a minute (owner 2026-11-09)
 }
