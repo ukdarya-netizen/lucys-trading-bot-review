@@ -1,6 +1,8 @@
 import { Router, type IRouter } from "express";
 import { requireJournalOwner, requireJournalSession } from "../middlewares/journalAccess";
-import { cabOrigin, executorHealth, executorStatus, executorTradeEvents, saveSourceSettingsFrom } from "../executor";
+import { cabOrigin } from "../executor";
+import { executorStatus, executorTradeEvents, saveSourceSettingsFrom } from "../executor/status";
+import { executorHealth } from "../executor/health";
 import { btcMmReport, describeBtcMm, getBtcMm, saveBtcMm } from "../executor/btcmm";
 import { sourceExitRules } from "../executor/exit-rules";
 import { isBot } from "../executor/accounts";
